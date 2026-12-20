@@ -1014,10 +1014,12 @@ function toggleRecord(btn,audioEl,onDone){
     });
   });
 }
-/* ----- Shadowing Lượt 3: bật mic nói theo, nghe lại, so sánh ngay trên web.
-   Ghi âm chỉ nằm trong trang (MediaRecorder + object URL), không gửi đi đâu:
-   không tải file lên, không nhận dạng giọng nói qua dịch vụ ngoài. ----- */
-var shadowMic={key:"",target:"",status:"idle",url:"",selfRating:"",message:"",recorder:null,stream:null,chunks:[],startedAt:0,timer:null,compareTimer:null,audioCtx:null,analyser:null,raf:0,session:0,compareToken:0,permState:"unknown",permQuerying:false,errorName:"",errorKind:"",needsExternal:false};
+/* ----- Shadowing Lượt 3: bật mic nói theo, web TỰ CHẤM điểm % ngay trên web.
+   MediaRecorder ghi âm để nghe lại (bản ghi chỉ nằm trong trang), đồng thời
+   nhận dạng giọng nói của trình duyệt (SpeechRecognition, en-US) chuyển
+   giọng thành chữ để so từng từ với câu mẫu và chấm %. Đạt từ 70% mới tính
+   câu vào tiến độ — không còn tự đánh giá / tự bấm tính tiến độ nữa. ----- */
+var shadowMic={key:"",target:"",status:"idle",url:"",message:"",recorder:null,stream:null,chunks:[],startedAt:0,timer:null,compareTimer:null,audioCtx:null,analyser:null,raf:0,session:0,compareToken:0,permState:"unknown",permQuerying:false,errorName:"",errorKind:"",needsExternal:false,recog:null,recogWanted:false,recogDone:true,recogFatal:false,recogRestarts:0,recogError:"",recDone:true,heard:"",interim:"",score:null,scored:false,passed:false,wasDone:false,scoreTimer:null};
 /* Mic có 2 tầng riêng: quyền của trình duyệt và Permissions-Policy của khung nhúng.
    Lỗi ở tầng nào phải báo đúng tầng đó. */
 function shadowMicEmbedded(){try{return window.self!==window.top;}catch(e){return true;}}
@@ -1090,11 +1092,19 @@ function micDiagnose(err,permState){
   return d;
 }
 function shadowMicHintText(){
-  if(shadowMic.status==="recording")return "Nói xong bấm Dừng ghi âm để nghe lại.";
-  if(shadowMic.status==="recorded")return "Nghe mẫu → giọng mình, tự đánh giá rồi bấm Đã nói theo.";
+  if(shadowMic.status==="recording")return "Nói xong bấm Dừng & chấm điểm — web tự chấm % cho bạn.";
+  if(shadowMic.status==="stopping")return "Đang chấm điểm giọng của bạn…";
+  if(shadowMic.status==="recorded"&&shadowMic.score)
+    return shadowMic.passed?"Đạt rồi! Nghe lại giọng mình hoặc sang câu tiếp theo nhé."
+      :"Xem các từ màu đỏ, nghe mẫu rồi bấm Nói lại nhé.";
+  if(shadowMic.status==="recorded")return "Nghe lại giọng mình, rồi bấm Nói lại để web chấm điểm nhé.";
   if(shadowMic.status==="blocked"||shadowMic.status==="error"||shadowMic.status==="unsupported"||shadowMicNeedsExternal())
-    return "Mic chưa bật được — kiểm tra quyền Microphone của trình duyệt rồi bấm Bật mic lại nhé.";
-  return "Bấm nút đỏ, cho phép mic rồi nói theo câu mẫu ngay tại đây.";
+    return "Mic chưa bật được — mở link GitHub của web bằng Chrome, cho phép Microphone rồi bấm Bật mic lại nhé.";
+  if(!shadowRecogSupported())
+    return "Trình duyệt này chưa hỗ trợ chấm giọng nói tự động — mở link GitHub của web bằng Chrome để được chấm điểm % nhé.";
+  if(!shadowRecogConsent())
+    return "Bấm “Đồng ý, bật chấm tự động” phía trên trước, rồi bấm nút đỏ nói theo — web tự chấm % cho bạn.";
+  return "Bấm nút đỏ, cho phép mic, nói theo câu mẫu — web tự chấm điểm % cho bạn.";
 }
 function shadowMicSentenceKey(q){return dictKey()+"|"+dictCurIdx()+"|"+dictHash(dictNormKey(q.en));}
 function shadowMicElapsed(){
@@ -1111,13 +1121,19 @@ function shadowMicReset(nextKey){
   shadowMic.session++;shadowMic.compareToken++;
   if(shadowMic.timer){clearInterval(shadowMic.timer);shadowMic.timer=null;}
   if(shadowMic.compareTimer){clearTimeout(shadowMic.compareTimer);shadowMic.compareTimer=null;}
+  if(shadowMic.scoreTimer){clearTimeout(shadowMic.scoreTimer);shadowMic.scoreTimer=null;}
+  shadowMic.recogWanted=false;
+  if(shadowMic.recog){try{shadowMic.recog.abort();}catch(e){}shadowMic.recog=null;}
   if(shadowMic.recorder&&shadowMic.recorder.state==="recording"){try{shadowMic.recorder.onstop=null;shadowMic.recorder.stop();}catch(e){}}
   shadowMic.recorder=null;
   if(shadowMic.stream){shadowMic.stream.getTracks().forEach(function(t){try{t.stop();}catch(e){}});shadowMic.stream=null;}
   shadowMicStopMeter();
   if(shadowMic.url){try{URL.revokeObjectURL(shadowMic.url);}catch(e){}}
   shadowMic.key=nextKey||"";shadowMic.target="";shadowMic.status="idle";shadowMic.url="";
-  shadowMic.selfRating="";shadowMic.message="";shadowMic.chunks=[];shadowMic.startedAt=0;
+  shadowMic.message="";shadowMic.chunks=[];shadowMic.startedAt=0;
+  shadowMic.recogDone=true;shadowMic.recogFatal=false;shadowMic.recogRestarts=0;shadowMic.recogError="";
+  shadowMic.recDone=true;shadowMic.heard="";shadowMic.interim="";shadowMic.score=null;
+  shadowMic.scored=false;shadowMic.passed=false;shadowMic.wasDone=false;
   shadowMic.errorName="";shadowMic.errorKind="";shadowMic.needsExternal=false;
 }
 function shadowMicSync(q){
@@ -1127,9 +1143,11 @@ function shadowMicSync(q){
 }
 function shadowMicStatusText(){
   if(shadowMic.status==="requesting")return "Đang chờ bạn cho phép mic…";
-  if(shadowMic.status==="recording")return "Mic đang bật · đang ghi âm "+shadowMicElapsed();
-  if(shadowMic.status==="stopping")return "Đang dừng ghi âm…";
-  if(shadowMic.status==="recorded")return "Đã ghi xong · nghe lại và so sánh nhé";
+  if(shadowMic.status==="recording")return "Mic đang bật · máy đang nghe & ghi âm "+shadowMicElapsed();
+  if(shadowMic.status==="stopping")return "Đang chấm điểm giọng của bạn…";
+  if(shadowMic.status==="recorded"&&shadowMic.score)
+    return "Web chấm "+shadowMic.score.pct+"% · "+(shadowMic.passed?"đã đạt ✓":"chưa đạt "+SHADOW_PASS_PCT+"%");
+  if(shadowMic.status==="recorded")return "Đã ghi xong · nghe lại giọng mình nhé";
   if(shadowMic.status==="blocked")return "Mic trong web chưa sẵn sàng";
   if(shadowMic.status==="unsupported")return "Chưa ghi âm trực tiếp được";
   if(shadowMic.status==="error")return "Chưa bật được mic";
@@ -1138,9 +1156,9 @@ function shadowMicStatusText(){
 }
 function shadowMicButtonLabel(){
   if(shadowMic.status==="requesting")return "⏳ Đang chờ quyền mic…";
-  if(shadowMic.status==="recording")return "⏹ Dừng ghi âm · "+shadowMicElapsed();
-  if(shadowMic.status==="stopping")return "⏳ Đang dừng…";
-  if(shadowMic.status==="recorded")return "🎙 Nói lại câu này";
+  if(shadowMic.status==="recording")return "⏹ Dừng & chấm điểm · "+shadowMicElapsed();
+  if(shadowMic.status==="stopping")return "⏳ Đang chấm điểm…";
+  if(shadowMic.status==="recorded")return shadowMic.score?"🎙 Nói lại để nâng điểm":"🎙 Nói lại câu này";
   if(shadowMic.status==="blocked"||shadowMic.status==="error")return "🎙 Bật mic lại";
   return "🎙 Bật mic nói theo";
 }
@@ -1148,29 +1166,306 @@ function shadowMicButtonHtml(){
   var busy=shadowMic.status==="requesting"||shadowMic.status==="stopping";
   return "<button type='button' class='shadow-mic-btn"+(shadowMic.status==="recording"?" recording":"")+"' data-shadow-mic"+(busy?" disabled":"")+" aria-label='"+esc(shadowMicButtonLabel())+"'>"+esc(shadowMicButtonLabel())+"</button>";
 }
-function shadowMicSelfHtml(){
-  var levels=[["low","Chưa giống"],["mid","Khá giống"],["high","Rất giống"]];
-  var note=shadowMic.selfRating==="low"?"Nghe mẫu chậm lại, nói từng cụm ngắn rồi ghi lại nhé.":
-    shadowMic.selfRating==="mid"?"Tốt rồi — nghe mẫu → giọng bạn một lượt nữa để bắt chỗ khác nhau.":
-    shadowMic.selfRating==="high"?"Giống lắm! Bấm “Đã nói theo” để tính câu này và sang câu tiếp nhé.":"";
-  return "<div style='margin-top:12px'><b>Tự đánh giá giọng của bạn:</b>"+
-  "<div class='shadow-self-row'>"+levels.map(function(l){
-    return "<button type='button' class='btn' data-shadow-self='"+l[0]+"' aria-pressed='"+(shadowMic.selfRating===l[0])+"'>"+l[1]+"</button>";
-  }).join("")+"</div>"+(note?"<p class='small' style='margin:10px 0 0;font-weight:800'>"+esc(note)+"</p>":"")+"</div>";
+/*SHADOW-SCORE-START*/
+/* Chấm % shadowing: so từng từ máy nghe được với câu mẫu (LCS như dictation),
+   có nới các cặp đồng âm và số viết dạng chữ số để không trừ oan. */
+var SHADOW_PASS_PCT=70;
+var SHADOW_HOMOPHONES={their:"there",too:"to",two:"to",four:"for",buy:"by",bye:"by",
+sea:"see",here:"hear",write:"right",no:"know",weak:"week",where:"wear",ware:"wear",
+witch:"which",than:"then",weather:"whether",flour:"flower",break:"brake",piece:"peace",
+sun:"son",hare:"hair",pear:"pair",plain:"plane",wait:"weight",hole:"whole",ate:"eight",
+our:"hour",knew:"new",knight:"night",meat:"meet",dear:"deer",cell:"sell",cent:"sent",
+scent:"sent",aisle:"isle",allowed:"aloud",bare:"bear",board:"bored",coarse:"course",
+council:"counsel",dye:"die",fare:"fair",feat:"feet",flee:"flea",flu:"flew",flue:"flew",
+grate:"great",grown:"groan",heel:"heal",herd:"heard",hi:"high",idol:"idle",inn:"in",
+knot:"not",lone:"loan",maid:"made",male:"mail",mane:"main",maze:"maize",mourning:"morning",
+won:"one",pail:"pale",past:"passed",paws:"pause",peek:"peak",pique:"peak",pier:"pier",
+prays:"praise",preys:"praise",principle:"principal",prophet:"profit",reign:"rain",rein:"rain",
+rays:"raise",raze:"raise",reel:"real",wring:"ring",rode:"road",rowed:"road",roll:"role",
+route:"root",rows:"rose",sale:"sail",seen:"scene",seem:"seam",sew:"so",sow:"so",
+site:"sight",cite:"sight",soul:"sole",sum:"some",stare:"stair",stationery:"stationary",
+steel:"steal",strait:"straight",sweet:"suite",tale:"tail",tee:"tea",teem:"team",
+through:"threw",thrown:"throne",tied:"tide",vein:"vain",vane:"vain",veil:"vale",
+vary:"very",waste:"waist",weigh:"way",wine:"whine",would:"wood"};
+var SHADOW_NUM_ONES=["zero","one","two","three","four","five","six","seven","eight","nine",
+"ten","eleven","twelve","thirteen","fourteen","fifteen","sixteen","seventeen","eighteen","nineteen"];
+var SHADOW_NUM_TENS=["","","twenty","thirty","forty","fifty","sixty","seventy","eighty","ninety"];
+function shadowNumWords(n){
+  if(n<20)return[SHADOW_NUM_ONES[n]];
+  if(n<100)return SHADOW_NUM_TENS[Math.floor(n/10)]?(n%10?[SHADOW_NUM_TENS[Math.floor(n/10)],SHADOW_NUM_ONES[n%10]]:[SHADOW_NUM_TENS[Math.floor(n/10)]]):[];
+  if(n<1000){
+    var rest=n%100,out=[SHADOW_NUM_ONES[Math.floor(n/100)],"hundred"];
+    if(rest)out=out.concat(shadowNumWords(rest));
+    return out;
+  }
+  return[String(n)];
+}
+function shadowUnits(text){
+  var out=[];
+  dictUnits(text).forEach(function(u){
+    if(/^\d+$/.test(u.norm)){
+      shadowNumWords(parseInt(u.norm,10)).forEach(function(w,i){
+        out.push({norm:w,display:i===0?u.display:w});
+      });
+    }else out.push(u);
+  });
+  return out;
+}
+function shadowCanon(w){return SHADOW_HOMOPHONES[w]||w;}
+function shadowSingular(w){
+  if(w.length>3&&/ies$/.test(w))return w.slice(0,-3)+"y";
+  if(w.length>3&&/(ses|xes|zes|ches|shes)$/.test(w))return w.slice(0,-2);
+  if(w.length>2&&/s$/.test(w)&&!/ss$/.test(w))return w.slice(0,-1);
+  return w;
+}
+function shadowWordEq(a,b){
+  var ca=shadowCanon(a),cb=shadowCanon(b);
+  return ca===cb||shadowSingular(ca)===shadowSingular(cb);
+}
+function shadowScoreSentence(targetText,heardText){
+  var A=shadowUnits(targetText),U=shadowUnits(heardText),n=A.length,m=U.length,i,j;
+  var dp=[];
+  for(i=0;i<=n;i++){dp.push([]);for(j=0;j<=m;j++)dp[i].push(0);}
+  for(i=1;i<=n;i++)for(j=1;j<=m;j++)
+    dp[i][j]=shadowWordEq(A[i-1].norm,U[j-1].norm)?dp[i-1][j-1]+1:Math.max(dp[i-1][j],dp[i][j-1]);
+  var ops=[];i=n;j=m;
+  while(i>0||j>0){
+    if(i>0&&j>0&&shadowWordEq(A[i-1].norm,U[j-1].norm)){ops.push({type:"ok",answer:A[i-1],user:U[j-1]});i--;j--;}
+    else if(j>0&&(i===0||dp[i][j-1]>=dp[i-1][j])){ops.push({type:"extra",user:U[j-1]});j--;}
+    else{ops.push({type:"miss",answer:A[i-1]});i--;}
+  }
+  ops.reverse();
+  var correct=0,missing=0,extra=0;
+  ops.forEach(function(o){if(o.type==="ok")correct++;else if(o.type==="miss")missing++;else extra++;});
+  /* Từ nói sai thay cho từ mẫu chỉ trừ một lần; nói thừa hẳn mới trừ thêm. */
+  var denom=n+Math.max(0,extra-missing);
+  var pct=denom===0?0:Math.round(correct/denom*100);
+  return{ops:ops,correct:correct,total:n,missing:missing,extra:extra,pct:pct,heard:String(heardText||"").trim()};
+}
+/*SHADOW-SCORE-END*/
+function shadowAvgScore(){
+  var pool=fillPool();if(!pool.length)return null;
+  var range=dictParts()?dictRoundRange(3):[0,pool.length];
+  var rec=dictProgressRec(),sum=0,n=0;
+  for(var i=range[0];i<range[1];i++){
+    var v=null;
+    if(rec.shadowBest&&typeof rec.shadowBest[i]==="number")v=rec.shadowBest[i];
+    else if(rec.shadowDone[i]&&typeof rec.shadowDone[i]==="object"&&typeof rec.shadowDone[i].pct==="number")v=rec.shadowDone[i].pct;
+    if(v!=null){sum+=v;n++;}
+  }
+  return n?{avg:Math.round(sum/n),n:n,total:range[1]-range[0]}:null;
+}
+function shadowProgressLabel(){
+  if(dictParts())return dictRoundDone(3)+"/"+dictRoundTotal(3)+" câu lượt 3";
+  var pool=fillPool();
+  return Object.keys(dictProgressRec().shadowDone||{}).length+"/"+pool.length+" câu";
+}
+function shadowRecogCtor(){return window.SpeechRecognition||window.webkitSpeechRecognition||null;}
+function shadowRecogSupported(){return !!shadowRecogCtor();}
+/* Nhận dạng giọng nói của trình duyệt (Chrome) có thể gửi giọng tới dịch vụ
+   của trình duyệt để chuyển thành chữ: chỉ chạy khi người học đã bấm đồng ý
+   rõ ràng trong khung shadowing. Chưa đồng ý thì chỉ ghi âm nghe lại tại chỗ. */
+function shadowRecogConsent(){return !!ensureShadow().recogConsent;}
+function shadowConsentHtml(){
+  if(!shadowRecogSupported())return "";
+  var on=shadowRecogConsent();
+  return "<div class='shadow-consent"+(on?" on":"")+"'>"+
+  "<p><b>🎯 Chấm điểm tự động</b> dùng nhận dạng giọng nói của trình duyệt: trên Chrome, giọng của bạn có thể được gửi tới Google để chuyển thành chữ chấm điểm %. Bản ghi âm để nghe lại chỉ nằm trong trang này.</p>"+
+  "<button type='button' class='btn "+(on?"green":"terra")+"' data-shadow-consent aria-pressed='"+on+"'>"+
+  (on?"✓ Đã đồng ý chấm tự động — bấm để tắt":"Đồng ý, bật chấm tự động")+"</button></div>";
+}
+function shadowRecogErrorText(code){
+  if(code==="no-consent")
+    return "Bạn chưa bật đồng ý chấm tự động nên web chưa nhận dạng giọng nói. Bấm nút “Đồng ý, bật chấm tự động” phía trên rồi nói lại nhé. Bản ghi âm ở trên vẫn nghe lại được.";
+  if(code==="unsupported"||code==="language-not-supported")
+    return "Trình duyệt này chưa hỗ trợ nhận dạng giọng nói để chấm tự động. Hãy mở link GitHub của web bằng Chrome (máy tính hoặc Android), cho phép mic rồi nói lại nhé. Bản ghi âm ở trên vẫn nghe lại được.";
+  if(code==="not-allowed"||code==="service-not-allowed")
+    return "Nhận dạng giọng nói đang bị chặn quyền mic. Hãy mở link GitHub của web bằng Chrome, bấm biểu tượng mic/ổ khóa trên thanh địa chỉ, cho phép Microphone rồi bấm Nói lại nhé.";
+  if(code==="audio-capture")
+    return "Không thấy micro để nhận dạng giọng nói — kiểm tra mic của máy rồi bấm Nói lại nhé.";
+  if(code==="network")
+    return "Nhận dạng giọng nói cần kết nối mạng — kiểm tra mạng rồi bấm Nói lại nhé.";
+  if(code==="no-speech")
+    return "Máy chưa nghe rõ giọng của bạn nên chưa chấm được — nói to, rõ, gần mic hơn rồi bấm Nói lại nhé.";
+  return "Lần này chưa chấm tự động được — bấm Nói lại thử lại nhé. Nếu vẫn lỗi, mở link GitHub của web bằng Chrome và cho phép mic.";
+}
+function shadowBestAlt(result){
+  var best="",bestCorrect=-1,bestPct=-1;
+  for(var i=0;i<result.length;i++){
+    var t=(result[i].transcript||"").trim();if(!t)continue;
+    var sc=shadowScoreSentence(shadowMic.target,t);
+    if(sc.correct>bestCorrect||(sc.correct===bestCorrect&&sc.pct>bestPct)){
+      best=t;bestCorrect=sc.correct;bestPct=sc.pct;
+    }
+  }
+  return best;
+}
+function shadowHeardLive(){
+  var el=document.querySelector("[data-shadow-heard]");
+  if(!el)return;
+  var live=(shadowMic.heard+" "+shadowMic.interim).trim();
+  el.textContent=live||"đang nghe bạn nói…";
+}
+function shadowRecogStart(session){
+  if(!shadowRecogConsent()){shadowMic.recogError="no-consent";shadowMic.recogDone=true;return;}
+  var Ctor=shadowRecogCtor();
+  if(!Ctor){shadowMic.recogError="unsupported";shadowMic.recogDone=true;return;}
+  try{
+    var rec=new Ctor();shadowMic.recog=rec;
+    rec.lang="en-US";rec.interimResults=true;rec.continuous=true;rec.maxAlternatives=3;
+    rec.onresult=function(ev){
+      if(session!==shadowMic.session)return;
+      var interim="";
+      for(var i=ev.resultIndex;i<ev.results.length;i++){
+        var r=ev.results[i];
+        if(r.isFinal){
+          var t=shadowBestAlt(r);
+          if(t)shadowMic.heard=(shadowMic.heard+" "+t).trim();
+        }else interim+=r[0].transcript;
+      }
+      shadowMic.interim=interim.trim();
+      shadowHeardLive();
+    };
+    rec.onerror=function(ev){
+      if(session!==shadowMic.session)return;
+      var code=(ev&&ev.error)||"error";
+      if(code==="aborted")return;
+      shadowMic.recogError=code;
+      if(code==="not-allowed"||code==="service-not-allowed"||code==="audio-capture"||
+         code==="language-not-supported"||code==="network")shadowMic.recogFatal=true;
+    };
+    rec.onend=function(){
+      if(session!==shadowMic.session)return;
+      /* Chrome hay tự ngắt sau khoảng lặng: còn đang ghi âm thì nghe tiếp. */
+      if(shadowMic.recogWanted&&shadowMic.status==="recording"&&!shadowMic.recogFatal&&shadowMic.recogRestarts<12){
+        shadowMic.recogRestarts++;
+        try{rec.start();return;}catch(e){}
+      }
+      shadowMic.recogDone=true;shadowMic.recog=null;
+      shadowMicMaybeFinish(session);
+    };
+    shadowMic.recogWanted=true;shadowMic.recogDone=false;
+    rec.start();
+  }catch(e){
+    shadowMic.recogError="start-failed";shadowMic.recogDone=true;shadowMic.recog=null;shadowMic.recogWanted=false;
+  }
+}
+function shadowRecogStop(session){
+  shadowMic.recogWanted=false;
+  if(!shadowMic.recog){shadowMic.recogDone=true;return;}
+  try{shadowMic.recog.stop();}catch(e){shadowMic.recogDone=true;shadowMic.recog=null;return;}
+  if(shadowMic.scoreTimer)clearTimeout(shadowMic.scoreTimer);
+  shadowMic.scoreTimer=setTimeout(function(){
+    if(session!==shadowMic.session)return;
+    if(shadowMic.recog){try{shadowMic.recog.abort();}catch(e){}shadowMic.recog=null;}
+    shadowMic.recogDone=true;
+    shadowMicMaybeFinish(session);
+  },2600);
+}
+function shadowMicMaybeFinish(session){
+  if(session!==shadowMic.session||shadowMic.scored)return;
+  if(!shadowMic.recDone||!shadowMic.recogDone)return;
+  shadowMicFinishScore(session);
+}
+function recordShadowScore(q,score){
+  var rec=dictProgressRec(),idx=dictCurIdx();
+  if(!rec.shadowBest||typeof rec.shadowBest!=="object")rec.shadowBest={};
+  if(typeof rec.shadowBest[idx]!=="number"||score.pct>rec.shadowBest[idx])rec.shadowBest[idx]=score.pct;
+  rec.shadowAttempts=(typeof rec.shadowAttempts==="number"?rec.shadowAttempts:0)+1;
+  var wasDone=!!rec.shadowDone[idx],passed=score.pct>=SHADOW_PASS_PCT;
+  if(passed){
+    var prev=rec.shadowDone[idx];
+    var prevPct=(prev&&typeof prev==="object"&&typeof prev.pct==="number")?prev.pct:0;
+    rec.shadowDone[idx]={pct:Math.max(prevPct,score.pct),en:q.en,heard:score.heard,source:"mic",t:Date.now()};
+  }
+  save();
+  if(passed&&!wasDone)countShadow(q);
+  return{passed:passed,wasDone:wasDone};
+}
+function shadowMicFinishScore(session){
+  if(session!==shadowMic.session||shadowMic.scored)return;
+  shadowMic.scored=true;
+  if(shadowMic.scoreTimer){clearTimeout(shadowMic.scoreTimer);shadowMic.scoreTimer=null;}
+  var heard=shadowMic.heard.trim();
+  if(shadowMic.interim&&heard.toLowerCase().indexOf(shadowMic.interim.toLowerCase())<0)
+    heard=(heard+" "+shadowMic.interim).trim();
+  shadowMic.heard=heard;shadowMic.interim="";
+  var q=fillCurrent();
+  if(heard&&q){
+    var score=shadowScoreSentence(shadowMic.target||q.en,heard);
+    shadowMic.score=score;
+    var res=recordShadowScore(q,score);
+    shadowMic.passed=res.passed;shadowMic.wasDone=res.wasDone;
+    if(score.pct>=90)confettiBurst(score.pct===100);
+    toast(res.passed
+      ?"🎯 Web chấm "+score.pct+"% — đạt! Câu này đã tính vào tiến độ."
+      :"Web chấm "+score.pct+"% — chưa đạt "+SHADOW_PASS_PCT+"%, xem từ màu đỏ rồi nói lại nhé.");
+  }else{
+    shadowMic.score=null;shadowMic.passed=false;
+    toast("Chưa chấm được lần này — xem hướng dẫn trong khung kết quả nhé.");
+  }
+  shadowMic.status="recorded";
+  if($("dictModePanel"))renderDictModePanel();
+  refreshExtPanel();refreshDictRoundBar();refreshDictSide();
+}
+function shadowScoreMsg(pct){
+  if(pct===100)return "Chính xác từng từ! 🎉";
+  if(pct>=90)return "Gần như hoàn hảo!";
+  if(pct>=SHADOW_PASS_PCT)return "Đạt rồi — câu này đã tính vào tiến độ!";
+  if(pct>=50)return "Gần đạt — sửa các từ màu đỏ rồi nói lại nhé.";
+  return "Nghe mẫu chậm lại, nói từng cụm ngắn rồi thử lại nhé.";
+}
+function shadowResultHtml(){
+  var s=shadowMic.score,cls=s.pct>=90?"good":s.pct>=SHADOW_PASS_PCT?"mid":"low";
+  var words=dictPairs(s.ops).map(function(o){
+    if(o.type==="ok")return "<span class='sw ok'>"+esc(o.answer.display)+"</span>";
+    if(o.type==="pair")return "<span class='sw bad'>"+esc(o.answer.display)+"<small>máy nghe: "+esc(o.user.display)+"</small></span>";
+    if(o.type==="miss")return "<span class='sw miss'>"+esc(o.answer.display)+"<small>thiếu</small></span>";
+    return "<span class='sw extra'>"+esc(o.user.display)+"<small>thừa</small></span>";
+  }).join("");
+  var avg=shadowAvgScore();
+  var nextBtn=dictParts()&&dictRoundsComplete()
+    ?"<button type='button' class='btn terra' data-shadow-nextvideo>🎉 Hoàn thành bài — sang bài tiếp theo →</button>"
+    :dictParts()&&dictRoundComplete(3)
+      ?"<button type='button' class='btn terra' data-shadow-goround2>✏️ Sang Lượt 2 Dictation →</button>"
+      :"<button type='button' class='btn terra' data-shadow-next>Câu tiếp theo →</button>";
+  return "<div class='shadow-feedback shadow-result' role='status'>"+
+  "<div class='shadow-score-head'><span class='dict-pct "+cls+"'>"+s.pct+"%</span>"+
+  "<span><span class='dict-msg'>"+esc(shadowScoreMsg(s.pct))+"</span>"+
+  "<span class='dict-break'><span>✓ đúng "+s.correct+"/"+s.total+" từ</span>"+
+  "<span>đạt từ "+SHADOW_PASS_PCT+"%</span>"+
+  (shadowMic.wasDone&&!shadowMic.passed?"<span>câu này đã đạt ở lần trước</span>":"")+
+  "<span>tiến độ "+shadowProgressLabel()+"</span>"+
+  (avg?"<span>điểm TB bài "+avg.avg+"%</span>":"")+"</span></span></div>"+
+  "<div class='shadow-words' aria-label='So sánh từng từ với câu mẫu'>"+words+"</div>"+
+  "<div class='shadow-heard'>👂 Máy nghe được: “"+esc(s.heard)+"”</div>"+
+  "<div class='shadow-compare-actions'><button type='button' class='btn green' data-shadow-retry>🎙 Nói lại"+(shadowMic.passed?" để nâng điểm":"")+"</button>"+
+  nextBtn+"</div></div>";
 }
 function shadowMicFeedbackHtml(){
   if(shadowMic.status==="blocked"||shadowMic.status==="unsupported"||shadowMic.status==="error"){
     return "<div class='shadow-feedback blocked' role='status'><b>🎙 "+esc(shadowMicStatusText())+"</b>"+
-    "<p class='small' style='margin:7px 0 0;line-height:1.65;font-weight:700'>Bật quyền Microphone cho trang này (biểu tượng mic/ổ khóa trên thanh địa chỉ) rồi bấm <b>Bật mic lại</b>. Chưa ghi âm được vẫn nghe mẫu, nói theo thành tiếng và bấm <b>Đã nói theo</b> để tính tiến độ.</p></div>";
+    "<p class='small' style='margin:7px 0 0;line-height:1.65;font-weight:700'>Mở <a href='https://nguyengialinhd3.github.io/ielts-quest-pro/' target='_blank' rel='noopener'>link GitHub của web</a> bằng <b>Chrome</b>, bật quyền Microphone cho trang (biểu tượng mic/ổ khóa trên thanh địa chỉ) rồi bấm <b>Bật mic lại</b>. Web sẽ tự chấm điểm % sau khi bạn nói.</p></div>";
   }
-  if(shadowMic.status==="recording"||shadowMic.status==="stopping"){
-    return "<div class='shadow-feedback'><b>🔴 Đang ghi âm "+shadowMicElapsed()+"</b>"+
-    "<p class='small muted' style='margin:6px 0 0;font-weight:700'>Đọc to câu mẫu, xong bấm <b>Dừng ghi âm</b> để nghe lại ngay tại đây.</p></div>";
+  if(shadowMic.status==="recording"){
+    var live=(shadowMic.heard+" "+shadowMic.interim).trim();
+    return "<div class='shadow-feedback'><b>🔴 Đang ghi âm "+shadowMicElapsed()+" — máy đang nghe để chấm điểm</b>"+
+    "<p class='small muted' style='margin:6px 0 0;font-weight:700'>Đọc to câu mẫu, xong bấm <b>Dừng &amp; chấm điểm</b>.</p>"+
+    (shadowMic.recogError==="unsupported"||shadowMic.recogError==="no-consent"
+      ?"<p class='small' style='margin:8px 0 0;font-weight:800;color:#B3261E'>"+esc(shadowRecogErrorText(shadowMic.recogError))+"</p>"
+      :"<div class='shadow-heard'>👂 Máy nghe được: <span data-shadow-heard>"+esc(live||"đang nghe bạn nói…")+"</span></div>")+
+    "</div>";
+  }
+  if(shadowMic.status==="stopping"||(shadowMic.status==="recorded"&&!shadowMic.scored)){
+    return "<div class='shadow-feedback' role='status'><b>⏳ Đang chấm điểm giọng của bạn…</b>"+
+    "<p class='small muted' style='margin:6px 0 0;font-weight:700'>Web đang so từng từ bạn nói với câu mẫu.</p></div>";
   }
   if(shadowMic.status!=="recorded")return "";
-  return "<div class='shadow-feedback'><b>🎧 Đã ghi xong.</b>"+
-  "<p class='small muted' style='margin:6px 0 0;font-weight:700;line-height:1.6'>Nghe mẫu → giọng bạn để so sánh, tự đánh giá, hoặc bấm Nói lại nhé.</p>"+
-  shadowMicSelfHtml()+"</div>";
+  if(shadowMic.score)return shadowResultHtml();
+  return "<div class='shadow-feedback blocked' role='status'><b>🎧 Đã ghi xong, nhưng chưa chấm được.</b>"+
+  "<p class='small' style='margin:7px 0 0;line-height:1.65;font-weight:700'>"+esc(shadowRecogErrorText(shadowMic.recogError||"no-speech"))+"</p>"+
+  "<div class='shadow-compare-actions'><button type='button' class='btn green' data-shadow-retry>🎙 Nói lại để chấm điểm</button>"+
+  "<button type='button' class='btn' data-shadow-next>Câu tiếp theo →</button></div></div>";
 }
 function shadowMicRemoveDock(){
   document.querySelectorAll("body > .shadow-mic-dock").forEach(function(el){el.remove();});
@@ -1188,9 +1483,16 @@ function shadowMicBind(){
     shadowMicQueryPermission().then(function(){shadowMicRefresh();});
   document.querySelectorAll("[data-shadow-own]").forEach(function(b){b.onclick=function(){shadowMicPlayOwn();};});
   document.querySelectorAll("[data-shadow-both]").forEach(function(b){b.onclick=function(){shadowMicPlayBoth();};});
-  document.querySelectorAll("[data-shadow-self]").forEach(function(b){b.onclick=function(){
-    shadowMic.selfRating=b.dataset.shadowSelf;
-    shadowMicRefresh();
+  document.querySelectorAll("[data-shadow-consent]").forEach(function(b){b.onclick=function(){
+    var d=ensureShadow();d.recogConsent=!d.recogConsent;save();
+    toast(d.recogConsent?"✓ Đã bật chấm tự động — bấm Bật mic nói theo nhé!":"Đã tắt chấm tự động — web chỉ ghi âm nghe lại tại chỗ.");
+    if($("dictModePanel"))renderDictModePanel();
+  };});
+  document.querySelectorAll("[data-shadow-retry]").forEach(function(b){b.onclick=function(){shadowMicToggle();};});
+  document.querySelectorAll("[data-shadow-next]").forEach(function(b){b.onclick=function(){nextFill(1);};});
+  document.querySelectorAll("[data-shadow-goround2]").forEach(function(b){b.onclick=function(){dictSetRound(2,{seek:true});};});
+  document.querySelectorAll("[data-shadow-nextvideo]").forEach(function(b){b.onclick=function(){
+    dictAdvanceAfterComplete(dictState.source,"rounds",true);
   };});
 }
 function shadowMicRefresh(){
@@ -1254,13 +1556,16 @@ function shadowMicStart(){
   if("speechSynthesis" in window){try{speechSynthesis.cancel();}catch(e){}}
   var own=$("dictShadowAudio");if(own){try{own.pause();}catch(e){}}
   if(shadowMic.url){try{URL.revokeObjectURL(shadowMic.url);}catch(e){}shadowMic.url="";}
-  shadowMic.selfRating="";shadowMic.message="";shadowMic.chunks=[];
+  shadowMic.message="";shadowMic.chunks=[];
+  shadowMic.recogDone=true;shadowMic.recogFatal=false;shadowMic.recogRestarts=0;shadowMic.recogError="";
+  shadowMic.recDone=false;shadowMic.heard="";shadowMic.interim="";shadowMic.score=null;
+  shadowMic.scored=false;shadowMic.passed=false;shadowMic.wasDone=false;
   shadowMic.errorName="";shadowMic.errorKind="";shadowMic.needsExternal=false;
   if(!window.isSecureContext||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia||!window.MediaRecorder){
     shadowMic.status="unsupported";
     shadowMic.message=!window.isSecureContext
-      ?"Trang chưa ở kết nối an toàn nên chưa dùng được mic trực tiếp."
-      :"Trình duyệt này chưa ghi âm trực tiếp được.";
+      ?"Trang chưa ở kết nối an toàn nên chưa dùng được mic trực tiếp. Mở link GitHub của web bằng Chrome nhé."
+      :"Trình duyệt này chưa ghi âm trực tiếp được. Mở link GitHub của web bằng Chrome nhé.";
     if(!window.isSecureContext&&shadowMicEmbedded())shadowMic.needsExternal=true;
     shadowMicRefresh();return;
   }
@@ -1286,6 +1591,7 @@ function shadowMicStart(){
       if(session!==shadowMic.session)return;
       shadowMic.status="error";shadowMic.errorName="MediaRecorderError";shadowMic.errorKind="recorder";
       shadowMic.message="Ghi âm bị lỗi — bấm Bật mic lại nhé.";
+      shadowMic.recDone=true;shadowRecogStop(session);
       if(shadowMic.stream){shadowMic.stream.getTracks().forEach(function(t){try{t.stop();}catch(e){}});shadowMic.stream=null;}
       shadowMicRefresh();
     };
@@ -1298,8 +1604,9 @@ function shadowMicStart(){
       if(shadowMic.url){try{URL.revokeObjectURL(shadowMic.url);}catch(e){}}
       shadowMic.url=URL.createObjectURL(blob);
       if(shadowMic.stream){shadowMic.stream.getTracks().forEach(function(t){try{t.stop();}catch(e){}});shadowMic.stream=null;}
-      shadowMic.recorder=null;shadowMic.status="recorded";
+      shadowMic.recorder=null;shadowMic.status="recorded";shadowMic.recDone=true;
       shadowMicRefresh();
+      shadowMicMaybeFinish(session);
     };
     rec.start(250);
     shadowMic.status="recording";shadowMic.startedAt=Date.now();
@@ -1316,7 +1623,13 @@ function shadowMicStart(){
     },250);
     shadowMicRefresh();
     shadowMicStartMeter(stream,session);
-    toast("🎙 Mic đang bật — nói theo câu mẫu nhé!");
+    shadowRecogStart(session);
+    shadowMicRefresh();
+    toast(shadowMic.recogError==="unsupported"
+      ?"🎙 Đang ghi âm — nhưng trình duyệt này chưa chấm tự động được, mở link GitHub bằng Chrome nhé!"
+      :shadowMic.recogError==="no-consent"
+        ?"🎙 Đang ghi âm nghe lại — bấm Đồng ý chấm tự động phía trên để web chấm % nhé!"
+        :"🎙 Mic đang bật — nói theo câu mẫu, xong bấm Dừng & chấm điểm nhé!");
   }).catch(function(err){
     if(session!==shadowMic.session)return;
     var waitPerm=Promise.race([permPromise,new Promise(function(r){setTimeout(r,700);})]);
@@ -1333,6 +1646,7 @@ function shadowMicStop(){
   if(shadowMic.status!=="recording")return;
   shadowMic.status="stopping";
   if(shadowMic.timer){clearInterval(shadowMic.timer);shadowMic.timer=null;}
+  shadowRecogStop(shadowMic.session);
   shadowMicRefresh();
   if(shadowMic.recorder&&shadowMic.recorder.state==="recording"){
     try{shadowMic.recorder.stop();}catch(e){shadowMic.status="error";shadowMic.message="Chưa dừng được ghi âm — thử lại nhé.";shadowMicRefresh();}
@@ -1383,7 +1697,7 @@ var currentPage="home";
 function go(page){
   if(page!=="listen"){
     shadowMicRemoveDock();
-    if(shadowMic.status==="recording"||shadowMic.status==="requesting"||shadowMic.status==="stopping")shadowMicReset(shadowMic.key);
+    if(shadowMic.status==="recording"||shadowMic.status==="requesting"||shadowMic.status==="stopping"||(shadowMic.recog&&!shadowMic.recogDone))shadowMicReset(shadowMic.key);
   }
   currentPage=page;
   document.querySelectorAll("section.page").forEach(function(s){s.classList.toggle("active",s.id==="page-"+page);s.classList.remove("enter");});
@@ -3396,6 +3710,7 @@ function dictProgressRec(key){
   if(!r.done||typeof r.done!=="object")r.done={};
   if(!r.best||typeof r.best!=="object")r.best={};
   if(!r.shadowDone||typeof r.shadowDone!=="object")r.shadowDone={};
+  if(!r.shadowBest||typeof r.shadowBest!=="object")r.shadowBest={};
   if(typeof r.attempts!=="number")r.attempts=0;
   if(typeof r.seconds!=="number")r.seconds=0;
   return r;
@@ -3502,15 +3817,15 @@ function extProgressHtml(){
   var status;
   if(dComplete&&sComplete)status="🎉 Đã hoàn thành đủ dictation + shadowing của bài này ngay trong web — đã tính vào khẩu phần ngày, XP và chuỗi ngày học.";
   else if(dDone||sDone)status="Tiến độ tự ghi theo từng câu bạn làm ngay trong trang này — không cần ghi tay. Xong cả hai phần sẽ tự chuyển bài tiếp theo.";
-  else status="Làm dictation (chấm ngay trong trang) và shadowing (bật mic ghi âm trong trang) ở phòng luyện phía dưới — tiến độ tự ghi, không cần ghi tay.";
+  else status="Làm dictation (chấm ngay trong trang) và shadowing (bật mic nói theo, web tự chấm điểm %) ở phòng luyện phía dưới — tiến độ tự ghi theo điểm thật, không cần ghi tay.";
   return "<div class='ext-progress' id='extProgressPanel'>"+
   "<div class='ext-progress-head'><div><h4>🎙 Dictation &amp; Shadowing ngay trong web</h4>"+
-  "<p class='ext-sub'>Bài đang học: <b>"+esc(dictTitle())+"</b>. Dictation được chấm ngay tại đây, shadowing bật mic ghi âm trực tiếp trong trang rồi nghe lại so với mẫu.</p></div>"+
+  "<p class='ext-sub'>Bài đang học: <b>"+esc(dictTitle())+"</b>. Dictation được chấm ngay tại đây; shadowing bật mic nói theo và web tự chấm điểm % từng câu — đạt từ "+SHADOW_PASS_PCT+"% là câu tự tính vào tiến độ, bạn không phải tự chấm.</p></div>"+
   "<div class='ext-open row'><button class='btn small' id='extCopyYt' type='button'>📋 Copy link YouTube của bài</button></div></div>"+
   "<div class='ext-grid'>"+
   "<div class='ext-box"+(dComplete?" done":"")+"'><div class='ext-box-title'><span>✏️ Dictation"+(dictParts()?" lượt 2":"")+"</span><span>"+dDone+"/"+(dTotal||"—")+" câu"+(dComplete?" · ✓ xong":"")+"</span></div>"+
   "<div class='bar green ext-bar'><i style='width:"+dPct+"%'></i></div></div>"+
-  "<div class='ext-box"+(sComplete?" done":"")+"'><div class='ext-box-title'><span>🎙 Shadowing"+(dictParts()?" lượt 3":"")+"</span><span>"+sDone+"/"+(sTotal||"—")+" câu"+(sComplete?" · ✓ xong":"")+"</span></div>"+
+  "<div class='ext-box"+(sComplete?" done":"")+"'><div class='ext-box-title'><span>🎙 Shadowing"+(dictParts()?" lượt 3":"")+"</span><span>"+sDone+"/"+(sTotal||"—")+" câu"+(function(){var a=shadowAvgScore();return a?" · điểm TB "+a.avg+"%":"";})()+(sComplete?" · ✓ xong":"")+"</span></div>"+
   "<div class='bar ext-bar'><i style='width:"+sPct+"%'></i></div></div>"+
   "</div>"+
   "<p class='ext-status' id='extStatus' role='status' aria-live='polite'>"+esc(status)+"</p></div>";
@@ -3612,7 +3927,7 @@ function dictSentCountLabel(){
 var DICT_ROUNDS=[
   {r:1,icon:"🎧",name:"Lượt 1 · Nghe hiểu",desc:"Nghe trọn phần 1, bắt ý chính, chưa nhìn chữ"},
   {r:2,icon:"✏️",name:"Lượt 2 · Dictation",desc:"Phần 2 lặp lại — điền từ / sắp xếp / gõ cả câu"},
-  {r:3,icon:"🎙",name:"Lượt 3 · Shadowing chậm",desc:"Phần 3 đọc chậm — nói đuổi từng câu"}];
+  {r:3,icon:"🎙",name:"Lượt 3 · Shadowing chậm",desc:"Phần 3 đọc chậm — nói đuổi từng câu, web tự chấm %"}];
 function dictRoundBarHtml(){
   if(!dictParts())return "";
   var cur=dictRound();
@@ -4309,9 +4624,9 @@ function dictSideCounts(){
       pct:dictRoundComplete(1)?100:0,
       hint:"🎧 Lượt 1 chỉ nghe bắt ý chính. Bấm một câu để nghe lại đúng đoạn câu đó."};
     return{total:meta.icon+" "+meta.name+" — "+dictRoundTotal(r)+" câu",
-      prog:(r===3?"Đã nói theo ":"Đã đạt ")+dictRoundDone(r)+"/"+dictRoundTotal(r)+" câu",
+      prog:"Đã đạt "+dictRoundDone(r)+"/"+dictRoundTotal(r)+" câu"+(r===3?(function(){var a=shadowAvgScore();return a?" · điểm TB "+a.avg+"%":"";})():""),
       pct:dictRoundTotal(r)?Math.round(dictRoundDone(r)/dictRoundTotal(r)*100):0,
-      hint:r===3?"🎙 Bấm một câu để nghe mẫu đọc chậm rồi nói đuổi theo."
+      hint:r===3?"🎙 Bật mic nói theo từng câu — web tự chấm điểm %, đạt từ "+SHADOW_PASS_PCT+"% là tính câu."
                 :"💡 Bấm vào một câu để học câu đó — video tự tua tới đúng đoạn câu."};
   }
   var doneN=dictDoneCount();
@@ -4784,17 +5099,25 @@ function dictModePanelHtml(){
     body+"</div>";
   }
   if(mode==="shadowing"){
-    var shadowed=dictParts()&&!!dictProgressRec().shadowDone[dictCurIdx()];
+    var sRec=dictProgressRec();
+    var shadowed=!!sRec.shadowDone[dictCurIdx()];
+    var sBest=(sRec.shadowBest&&typeof sRec.shadowBest[dictCurIdx()]==="number")?sRec.shadowBest[dictCurIdx()]:null;
+    var sAvg=shadowAvgScore();
     shadowMicSync(q);
     var canPlay=!!shadowMic.url&&shadowMic.status!=="recording"&&shadowMic.status!=="requesting"&&shadowMic.status!=="stopping";
-    return "<div class='dict-mode-panel shadow-panel'><h4>🎙 Shadowing ngay trong web"+(dictParts()?" (Lượt 3 đọc chậm)":"")+"</h4>"+
-    "<p class='small muted' style='margin:0'>Nghe mẫu, bật mic nói đuổi theo rồi nghe lại giọng mình so với mẫu. Bấm <b>Đã nói theo</b> là câu này tự tính vào tiến độ."+
-    (dictParts()?" Đã nói theo "+dictRoundDone(3)+"/"+dictRoundTotal(3)+" câu lượt 3.":"")+"</p>"+
+    return "<div class='dict-mode-panel shadow-panel'><h4>🎙 Shadowing — web tự chấm điểm %"+(dictParts()?" (Lượt 3 đọc chậm)":"")+"</h4>"+
+    "<p class='small muted' style='margin:0;line-height:1.6'>Nghe mẫu, bấm <b>Bật mic nói theo</b>, nói xong bấm <b>Dừng &amp; chấm điểm</b> — web tự chấm <b>điểm %</b> theo từng từ, đạt từ <b>"+SHADOW_PASS_PCT+"%</b> là câu tự tính vào tiến độ. Bạn không phải tự chấm nữa."+
+    " Đã đạt "+shadowProgressLabel()+"."+(sAvg?" Điểm trung bình bài: <b>"+sAvg.avg+"%</b> ("+sAvg.n+" câu đã chấm).":"")+"</p>"+
     "<div class='shadow-sent' style='margin-top:13px'>"+esc(q.en)+"</div>"+
     (q.vi?"<p class='small muted' style='margin:8px 0 0'>"+esc(q.vi)+"</p>":"")+
     "<div class='shadow-compare-actions'><button class='btn primary' id='dictShadowPlay' style='--acc:var(--lav);--acc-d:var(--lav-d)'>▶ Nghe mẫu</button>"+
-    "<button class='btn green' id='dictShadowDone'>"+(shadowed?"✓ Đã nói theo câu này":"✓ Đã nói theo")+"</button>"+
+    (shadowed?"<span class='prog-chip'>✓ Đã đạt câu này"+(sBest!=null?" · cao nhất "+sBest+"%":"")+"</span>"
+      :(sBest!=null?"<span class='prog-chip'>Điểm cao nhất câu này: "+sBest+"% — cần "+SHADOW_PASS_PCT+"% để đạt</span>":""))+
     "<button class='btn' id='dictShadowNext'>Câu tiếp theo →</button></div>"+
+    (shadowRecogSupported()?""
+      :"<div class='shadow-feedback blocked' role='status' style='margin-top:13px'><b>⚠️ Trình duyệt này chưa hỗ trợ chấm giọng nói tự động.</b>"+
+       "<p class='small' style='margin:7px 0 0;line-height:1.65;font-weight:700'>Mở <a href='https://nguyengialinhd3.github.io/ielts-quest-pro/' target='_blank' rel='noopener'>link GitHub của web</a> bằng <b>Chrome</b> (máy tính hoặc Android), cho phép mic là web chấm điểm % cho bạn. Ở đây bạn vẫn ghi âm và nghe lại được.</p></div>")+
+    shadowConsentHtml()+
     "<div class='ext-mic-body'>"+
     "<div class='shadow-mic-card "+shadowMic.status+"'>"+
     "<div class='shadow-mic-status' role='status' aria-live='polite'><span class='shadow-mic-dot' aria-hidden='true'></span><span data-shadow-status-text>"+esc(shadowMicStatusText())+"</span></div>"+
@@ -4881,32 +5204,6 @@ function bindDictModePanel(){
       dictPlaySentence(false);
     };
     shadowMicBind();
-    if($("dictShadowDone"))$("dictShadowDone").onclick=function(){
-      countShadow(q);
-      if(!dictParts()){
-        var recP=dictProgressRec();
-        recP.shadowDone[dictCurIdx()]=1;save();
-        refreshExtPanel();refreshDictSide();
-        toast("🎙 Đã tính câu nói theo này vào tiến độ — nghe lại bản ghi và so với mẫu nhé!");
-        return;
-      }
-      var rec=dictProgressRec();
-      rec.shadowDone[dictCurIdx()]=1;save();
-      refreshExtPanel();
-      refreshDictRoundBar();refreshDictSide();
-      if(dictRoundsComplete()){
-        toast("🎉 Xong Shadowing lượt 3 và Dictation lượt 2 — hoàn thành bài!");
-        setTimeout(function(){
-          if($("dictRoom"))dictAdvanceAfterComplete(dictState.source,"rounds");
-        },900);
-      }else if(dictRoundComplete(3)){
-        toast("🎙 Xong Shadowing lượt 3! Còn Dictation lượt 2 nữa là hoàn thành bài.");
-        setTimeout(function(){if($("dictRoom"))dictSetRound(2,{seek:true});},900);
-      }else{
-        toast("🎙 Đã nói theo "+dictRoundDone(3)+"/"+dictRoundTotal(3)+" câu lượt 3 — câu tiếp theo nhé!");
-        nextFill(1);
-      }
-    };
     if($("dictShadowNext"))$("dictShadowNext").onclick=function(){nextFill(1);};
     return;
   }
@@ -4957,7 +5254,7 @@ function dictationHtml(){
   var d=ensureDict(),pool=dictPoolList(),idx=dictCurIdx(),doneN=dictDoneCount();
   dictMode();
   var modes=[
-    ["shadowing","🎙","#DDF0FB","Shadowing","Bật mic nói theo ngay trong web"],
+    ["shadowing","🎙","#DDF0FB","Shadowing","Bật mic nói theo — web tự chấm điểm %"],
     ["dictation","✏️","#FFF0C2","Dictation","Điền từ · chấm ngay trong web"],
     ["structure","🧩","#FDE3EE","Cấu trúc cần học","Cấu trúc trong câu/bài đang học"]];
   function srcBtn(src,label){return "<button class='chip"+(dictState.source===src&&!dictState.fillCustom?" active":"")+"' data-dictsource='"+src+"'>"+label+"</button>";}
@@ -5358,6 +5655,7 @@ function ensureShadow(){
   if(!d.counts||typeof d.counts!=="object")d.counts={};
   if(!d.xpKeys||typeof d.xpKeys!=="object")d.xpKeys={};
   if(typeof d.bestCombo!=="number")d.bestCombo=0;
+  if(typeof d.recogConsent!=="boolean")d.recogConsent=false;
   return d;
 }
 var shadowState={combo:0};
