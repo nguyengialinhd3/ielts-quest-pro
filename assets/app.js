@@ -3975,13 +3975,16 @@ function dictLockNoteHtml(){
   var segTxt=seg?" Video chỉ phát đúng đoạn câu này ("+dictSegmentLabel(seg)+") và tự dừng cuối câu.":"";
   return "<div class='dict-lock-note' role='status'>"+esc(dictLockMessage())+esc(segTxt)+"</div>";
 }
-/* Mốc phụ đề thường trễ hơn tiếng nói thật, nên video tua sớm hơn mốc
-   transcript 1 giây để không cắt mất đầu câu (vd câu 1 Lượt 2 bài 02:
-   phụ đề 00:54, video phát từ 00:53). Nhãn đoạn hiện đúng giây bắt đầu
-   phát; điểm dừng không vượt mốc bắt đầu của câu sau. */
-var DICT_SEG_LEAD=1;
+/* Video tua ĐÚNG mốc bắt đầu của câu trong transcript, không tua sớm:
+   các câu trong video Everyday nối nhau sát (khoảng lặng gần như 0), nên
+   tua sớm 1 giây sẽ phát lấn đuôi câu trước / đoạn giới thiệu Part Two
+   (vd bài 02: Part Two bắt đầu khoảng 0:50, câu dictation đầu tiên
+   "Jenny runs some water..." phụ đề 54.8–58.29 — phát từ 53.x là nghe
+   câu trước trong khi thẻ dưới đã là câu 1). Nhãn đoạn, mốc tua và
+   transcript vì vậy cùng một mốc; điểm dừng không vượt mốc bắt đầu
+   của câu sau. Áp dụng cho mọi câu, kể cả câu đầu mỗi lượt. */
 function dictPlayStart(rawStart){
-  return (typeof rawStart==="number")?Math.max(0,rawStart-DICT_SEG_LEAD):null;
+  return (typeof rawStart==="number")?Math.max(0,rawStart):null;
 }
 function dictSentenceSegment(idx){
   var pool=dictPoolList();
@@ -4197,7 +4200,7 @@ function ensureBuiltinTranscript(){
       if(dictState.source==="podcast")syncPodcastSentences();
       refreshDictationContent();
       /* Transcript vừa nạp xong: đưa video về đúng đầu câu đang làm
-         (vd Lượt 2 bài 02 câu 1 ở 0:53), chưa phát lố sang câu sau. */
+         (vd Lượt 2 bài 02 câu 1 ở 0:54.8, sau đoạn giới thiệu Part Two), chưa phát lố sang câu sau. */
       var seg=dictSentenceSegment();
       if(seg&&dictGateMode()&&dictState.mode!=="structure"){
         if(dictPendingPlay){dictPendingPlay=false;dictPlaySentence(false);}
@@ -4351,7 +4354,7 @@ function dictGuardPlaying(){
   if(!seg)return;
   if(dictSegTimer&&dictActiveSeg&&dictActiveSeg.idx===seg.idx&&dictActiveSeg.key===dictKey())return;
   var t=0;try{t=dictPlayer.getCurrentTime()||0;}catch(e){return;}
-  if(t>=seg.start-0.4&&t<seg.end-0.2){
+  if(t>=seg.start-0.05&&t<seg.end-0.2){
     dictActiveSeg={start:seg.start,end:seg.end,idx:seg.idx,key:dictKey()};
     dictArmSegTimer(seg.start,seg.end,null);
   }else{
@@ -4413,7 +4416,7 @@ function dictPlayPause(){
     var inGate=(dictState.mode==="dictation"||dictState.mode==="shadowing")&&!(dictParts()&&dictRound()===1);
     if(seg&&inGate){
       var t=0;try{t=dictPlayer.getCurrentTime()||0;}catch(e){}
-      if(t>=seg.start-0.4&&t<seg.end-0.2){
+      if(t>=seg.start-0.05&&t<seg.end-0.2){
         dictActiveSeg={start:seg.start,end:seg.end,idx:seg.idx,key:dictKey()};
         try{dictPlayer.setPlaybackRate(dictState.rate);dictPlayer.playVideo();}catch(e){}
         dictArmSegTimer(seg.start,seg.end,null);
