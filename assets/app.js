@@ -544,7 +544,7 @@ function loadTranscriptData(file){
   var urls=transcriptUrlCandidates(file);
   function attempt(i){
     if(i>=urls.length)return Promise.reject(new Error("transcript not loaded: "+file));
-    return fetch(urls[i],{cache:i>=urls.length/2?"reload":"default"}).then(function(r){
+    return fetch(urls[i],{cache:i>=urls.length/2?"reload":"no-cache"}).then(function(r){
       if(!r.ok)throw new Error("http "+r.status);
       return r.json();
     }).catch(function(){return attempt(i+1);});
@@ -3975,6 +3975,14 @@ function dictLockNoteHtml(){
   var segTxt=seg?" Video chỉ phát đúng đoạn câu này ("+dictSegmentLabel(seg)+") và tự dừng cuối câu.":"";
   return "<div class='dict-lock-note' role='status'>"+esc(dictLockMessage())+esc(segTxt)+"</div>";
 }
+/* Mốc phụ đề thường trễ hơn tiếng nói thật, nên video tua sớm hơn mốc
+   transcript 1 giây để không cắt mất đầu câu (vd câu 1 Lượt 2 bài 02:
+   phụ đề 00:54, video phát từ 00:53). Nhãn đoạn hiện đúng giây bắt đầu
+   phát; điểm dừng không vượt mốc bắt đầu của câu sau. */
+var DICT_SEG_LEAD=1;
+function dictPlayStart(rawStart){
+  return (typeof rawStart==="number")?Math.max(0,rawStart-DICT_SEG_LEAD):null;
+}
 function dictSentenceSegment(idx){
   var pool=dictPoolList();
   idx=(typeof idx==="number")?idx:dictCurIdx();
@@ -3984,12 +3992,12 @@ function dictSentenceSegment(idx){
   var end=(typeof q.end==="number"&&q.end>q.start)?q.end
     :((next&&typeof next.start==="number"&&next.start>q.start)?next.start:q.start+8);
   if(next&&typeof next.start==="number"&&next.start>q.start&&end>next.start)end=next.start;
-  return{start:Math.max(0,q.start-0.15),rawStart:q.start,end:end,idx:idx};
+  return{start:dictPlayStart(q.start),rawStart:q.start,end:end,idx:idx};
 }
 function dictSegmentLabel(seg){
   seg=seg||dictSentenceSegment();
   if(!seg)return "";
-  return fmtTime(Math.floor(seg.rawStart))+"–"+fmtTime(Math.floor(seg.end));
+  return fmtTime(Math.floor(seg.start))+"–"+fmtTime(Math.floor(seg.end));
 }
 function refreshDictGateUI(){
   var nextBtn=$("dictNextMain"),prevBtn=$("dictPrevMain");
@@ -4021,7 +4029,7 @@ function dictInitRound(){
 function dictRoundTimeLabel(r){
   var pool=fillPool(),range=dictRoundRange(r);
   if(!range||!pool.length)return "";
-  var start=r===1?0:(typeof pool[range[0]].start==="number"?pool[range[0]].start:0);
+  var start=r===1?0:(typeof pool[range[0]].start==="number"?dictPlayStart(pool[range[0]].start):0);
   var last=pool[range[1]-1];
   var end=typeof last.end==="number"?last.end:(typeof last.start==="number"?last.start+5:0);
   return fmtTime(Math.floor(start))+"–"+fmtTime(Math.floor(end));
@@ -4107,10 +4115,11 @@ function dictSeekCurrentSentence(play){
 function dictSeekRoundStart(r,play){
   var pool=fillPool(),range=dictRoundRange(r);
   if(!range||!pool.length)return;
-  var start=r===1?0:(typeof pool[range[0]].start==="number"?pool[range[0]].start:0);
+  var start=r===1?0:(typeof pool[range[0]].start==="number"?dictPlayStart(pool[range[0]].start):0);
   if(play){
-    var last=pool[range[1]-1];
+    var last=pool[range[1]-1],after=pool[range[1]];
     var end=typeof last.end==="number"?last.end+0.4:null;
+    if(end!=null&&after&&typeof after.start==="number"&&end>after.start)end=after.start;
     dictPlaySegment(start,end,r===1?function(){dictMarkListened1(true);}:null);
   }else if(dictPlayerReady()){
     dictStopSegTimer();
@@ -4300,17 +4309,19 @@ function dictArmSegTimer(start,end,onEnd){
     if(!dictPlayerReady()){dictStopSegTimer();return;}
     try{
       var t=dictPlayer.getCurrentTime()||0;
-      if(dictPlayer.getPlayerState()===1&&t>=end-0.05){
+      /* Dừng ngay trước khi câu sau bắt đầu, không để video lố sang câu kế
+         trong lúc thẻ dưới vẫn là câu đang làm. */
+      if(dictPlayer.getPlayerState()===1&&t>=end-0.12){
         if(dictState.autoReplay&&!onEnd){dictPlayer.seekTo(Math.max(0,start),true);}
         else{
           dictPlayer.pauseVideo();
-          /* Không để khung hình lố sang câu sau khi tua/phát vượt mốc cuối câu. */
-          if(t>end+0.25){try{dictPlayer.seekTo(Math.max(start,end-0.1),true);dictPlayer.pauseVideo();}catch(e2){}}
+          /* Khung hình dừng vẫn thuộc câu đang làm, không nhảy sang câu sau. */
+          if(t>end-0.02){try{dictPlayer.seekTo(Math.max(start,end-0.2),true);dictPlayer.pauseVideo();}catch(e2){}}
           dictStopSegTimer();if(onEnd)onEnd();
         }
       }
     }catch(e){dictStopSegTimer();}
-  },120);
+  },50);
 }
 function dictPlaySegment(start,end,onEnd,segIdx){
   if(!dictPlayerReady()){
@@ -4364,7 +4375,7 @@ function dictPlaySentence(replay){
     /* Khung nhúng dự phòng (không có API): nạp lại đúng đoạn câu, dừng ở cuối câu. */
     var wrap=$("dictFrameWrap");
     if(wrap)wrap.innerHTML="<iframe src='https://www.youtube.com/embed/"+dictVideoId()+
-      "?rel=0&playsinline=1&autoplay=1&start="+Math.floor(seg.rawStart)+"&end="+Math.ceil(seg.end)+
+      "?rel=0&playsinline=1&autoplay=1&start="+Math.floor(seg.start)+"&end="+Math.max(Math.floor(seg.start)+1,Math.floor(seg.end))+
       "' title='Video đang học trên YouTube' allow='accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share' allowfullscreen referrerpolicy='strict-origin-when-cross-origin'></iframe>";
   }else if(dictIsVideoSource()&&dictPlayerReady()&&(dictState.source==="podcast"||dictStored())){
     /* chưa có mốc từng câu: lặp A–B nếu đã đặt, không thì tua lại 5 giây / phát tiếp */
@@ -4472,7 +4483,7 @@ function dictShowFallback(force){
        đang học tại mốc câu hiện tại, không bắt mở YouTube riêng. */
     var vid=dictVideoId(),t=dictSentenceStart(),src,seg=dictSentenceSegment();
     if(vid){
-      src="https://www.youtube.com/embed/"+vid+"?rel=0&playsinline=1"+(t?"&start="+t:"")+(seg?"&end="+Math.ceil(seg.end):"");
+      src="https://www.youtube.com/embed/"+vid+"?rel=0&playsinline=1"+(t?"&start="+t:"")+(seg?"&end="+Math.max(Math.floor(seg.start)+1,Math.floor(seg.end)):"");
     }else{
       var v=dictVideoList();
       src="https://www.youtube.com/embed/videoseries?list="+v.id+"&index="+v.index;
@@ -4495,7 +4506,7 @@ function dictVideoId(){
 }
 function dictSentenceStart(){
   var q=fillCurrent();
-  return q&&typeof q.start==="number"?Math.max(0,Math.floor(q.start)):null;
+  return q&&typeof q.start==="number"?Math.floor(dictPlayStart(q.start)):null;
 }
 /* Link mở đúng video trên YouTube tại mốc giây của câu/lượt đang học. */
 function dictWatchHref(atSec){
@@ -4804,7 +4815,7 @@ function dictTranscriptListHtml(){
     var s=pool[i];
     var isDone=r!==1&&!!doneMap[i],isCur=i===idx;
     var isLocked=!!gateMode&&frontier!=null&&i>frontier;
-    var time=(typeof s.start==="number")?"<span class='ttime'>"+fmtTime(Math.floor(s.start))+"</span>":"";
+    var time=(typeof s.start==="number")?"<span class='ttime'>"+fmtTime(Math.floor(dictPlayStart(s.start)))+"</span>":"";
     html+="<button class='dict-trow"+(isCur?" current":"")+(isDone?" done":"")+(isLocked?" locked":"")+"' data-dict-sent='"+i+"'"+
     (isLocked?" aria-disabled='true' title='"+esc(dictLockMessage())+"'":"")+
     " aria-label='Câu "+(i-range[0]+1)+(r?" của lượt "+r:"")+(isDone?" — đã đạt":isLocked?" — đang khóa, hoàn thành câu trước trước":"")+"'>"+
