@@ -3975,27 +3975,39 @@ function dictLockNoteHtml(){
   var segTxt=seg?" Video chỉ phát đúng đoạn câu này ("+dictSegmentLabel(seg)+") và tự dừng cuối câu.":"";
   return "<div class='dict-lock-note' role='status'>"+esc(dictLockMessage())+esc(segTxt)+"</div>";
 }
-/* Video tua ĐÚNG mốc bắt đầu của câu trong transcript, không tua sớm:
-   các câu trong video Everyday nối nhau sát (khoảng lặng gần như 0), nên
-   tua sớm 1 giây sẽ phát lấn đuôi câu trước / đoạn giới thiệu Part Two
-   (vd bài 02: Part Two bắt đầu khoảng 0:50, câu dictation đầu tiên
-   "Jenny runs some water..." phụ đề 54.8–58.29 — phát từ 53.x là nghe
-   câu trước trong khi thẻ dưới đã là câu 1). Nhãn đoạn, mốc tua và
-   transcript vì vậy cùng một mốc; điểm dừng không vượt mốc bắt đầu
-   của câu sau. Áp dụng cho mọi câu, kể cả câu đầu mỗi lượt. */
+/* Mốc đoạn của một câu nằm trong file transcript: start là mốc tua tới
+   (nhãn transcript/thẻ hiện mốc này), end là mốc dừng, phần tử thứ 4
+   (audioStart, nếu có) là mốc tiếng thật của câu bắt đầu.
+   Bài 02 đã đo trực tiếp trên video ZnIshbEnYXg: slide chữ trên video
+   đi TRƯỚC tiếng khoảng 3,9 giây ở Lượt 2 (slide "Jenny runs some
+   water..." hiện 50.9–54.57, tiếng câu đó 54.98–57.65, slide đã đổi
+   sang câu sau ở 54.57) nên mốc tua Lượt 2 đặt sớm 2 giây (câu 1:
+   52.8, nhãn 00:52) để bấm vào là thấy đúng slide của câu đang điền,
+   phát trọn tiếng câu đó và dừng ở end trước tiếng câu sau. Lượt 3
+   phụ đề lại sớm khoảng 3,6 giây so với tiếng/slide thật (phụ đề câu
+   1 ở 100.06 nhưng video im lặng 99.5–103.5, tiếng bắt đầu 104.0,
+   slide 103.57) nên mốc Lượt 3 đã chia lại theo tiếng/slide thật.
+   Điểm dừng không vượt mốc tiếng thật của câu sau (audioStart của câu
+   kế), không cắt theo mốc tua sớm của câu kế. */
 function dictPlayStart(rawStart){
   return (typeof rawStart==="number")?Math.max(0,rawStart):null;
+}
+function dictAudioStart(q){
+  if(!q)return null;
+  if(typeof q.audioStart==="number")return q.audioStart;
+  return (typeof q.start==="number")?q.start:null;
 }
 function dictSentenceSegment(idx){
   var pool=dictPoolList();
   idx=(typeof idx==="number")?idx:dictCurIdx();
   var q=pool[idx];
   if(!q||typeof q.start!=="number")return null;
-  var next=pool[idx+1];
+  var next=pool[idx+1],nextAudio=dictAudioStart(next);
   var end=(typeof q.end==="number"&&q.end>q.start)?q.end
-    :((next&&typeof next.start==="number"&&next.start>q.start)?next.start:q.start+8);
-  if(next&&typeof next.start==="number"&&next.start>q.start&&end>next.start)end=next.start;
-  return{start:dictPlayStart(q.start),rawStart:q.start,end:end,idx:idx};
+    :((nextAudio!=null&&nextAudio>q.start)?nextAudio:q.start+8);
+  if(nextAudio!=null&&nextAudio>q.start&&end>nextAudio)end=nextAudio;
+  return{start:dictPlayStart(q.start),rawStart:q.start,end:end,idx:idx,
+    audioStart:dictAudioStart(q)};
 }
 function dictSegmentLabel(seg){
   seg=seg||dictSentenceSegment();
@@ -4120,9 +4132,9 @@ function dictSeekRoundStart(r,play){
   if(!range||!pool.length)return;
   var start=r===1?0:(typeof pool[range[0]].start==="number"?dictPlayStart(pool[range[0]].start):0);
   if(play){
-    var last=pool[range[1]-1],after=pool[range[1]];
+    var last=pool[range[1]-1],afterAudio=dictAudioStart(pool[range[1]]);
     var end=typeof last.end==="number"?last.end+0.4:null;
-    if(end!=null&&after&&typeof after.start==="number"&&end>after.start)end=after.start;
+    if(end!=null&&afterAudio!=null&&end>afterAudio)end=afterAudio;
     dictPlaySegment(start,end,r===1?function(){dictMarkListened1(true);}:null);
   }else if(dictPlayerReady()){
     dictStopSegTimer();
@@ -4190,7 +4202,8 @@ function ensureBuiltinTranscript(){
   loadTranscriptData(file).then(function(data){
     dictState.builtinLoading[key]=false;
     var sents=(data.s||[]).map(function(a){
-      return{en:a[2],vi:"",start:a[0],end:a[1],src:title};
+      return{en:a[2],vi:"",start:a[0],end:a[1],
+        audioStart:(typeof a[3]==="number"?a[3]:null),src:title};
     }).filter(function(x){return x.en;});
     if(!sents.length)throw new Error("empty");
     dictState.builtin[key]=sents;
@@ -4199,8 +4212,9 @@ function ensureBuiltinTranscript(){
     if(dictKey()===key&&dictIsVideoSource()){
       if(dictState.source==="podcast")syncPodcastSentences();
       refreshDictationContent();
-      /* Transcript vừa nạp xong: đưa video về đúng đầu câu đang làm
-         (vd Lượt 2 bài 02 câu 1 ở 0:54.8, sau đoạn giới thiệu Part Two), chưa phát lố sang câu sau. */
+      /* Transcript vừa nạp xong: đưa video về đúng đầu đoạn câu đang làm
+         (vd Lượt 2 bài 02 câu 1 tua tới 0:52.8 để thấy slide của câu,
+         tiếng câu bắt đầu 0:54.8), chưa phát lố sang câu sau. */
       var seg=dictSentenceSegment();
       if(seg&&dictGateMode()&&dictState.mode!=="structure"){
         if(dictPendingPlay){dictPendingPlay=false;dictPlaySentence(false);}
@@ -4318,8 +4332,17 @@ function dictArmSegTimer(start,end,onEnd){
         if(dictState.autoReplay&&!onEnd){dictPlayer.seekTo(Math.max(0,start),true);}
         else{
           dictPlayer.pauseVideo();
-          /* Khung hình dừng vẫn thuộc câu đang làm, không nhảy sang câu sau. */
-          if(t>end-0.02){try{dictPlayer.seekTo(Math.max(start,end-0.2),true);dictPlayer.pauseVideo();}catch(e2){}}
+          /* Khung hình dừng vẫn thuộc câu đang làm, không nhảy sang câu sau.
+             Đoạn có mốc tua sớm hơn tiếng thật (bài 02 Lượt 2: slide chữ
+             đi trước tiếng) thì quay khung hình về đầu đoạn — đúng slide
+             của câu đang điền — thay vì dừng ở khung slide câu sau. */
+          var curSeg=dictSentenceSegment();
+          var leadIn=curSeg&&Math.abs(curSeg.start-start)<0.01&&
+            curSeg.audioStart!=null&&curSeg.audioStart>start+0.5;
+          try{
+            dictPlayer.seekTo(leadIn?start+0.05:Math.max(start,end-0.2),true);
+            dictPlayer.pauseVideo();
+          }catch(e2){}
           dictStopSegTimer();if(onEnd)onEnd();
         }
       }
