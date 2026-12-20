@@ -3975,16 +3975,16 @@ function dictLockNoteHtml(){
   var segTxt=seg?" Video chỉ phát đúng đoạn câu này ("+dictSegmentLabel(seg)+") và tự dừng cuối câu.":"";
   return "<div class='dict-lock-note' role='status'>"+esc(dictLockMessage())+esc(segTxt)+"</div>";
 }
-/* Mốc đoạn của một câu nằm trong file transcript: start là mốc slide/
-   phụ đề, end là mốc dừng, phần tử thứ 4 (audioStart, nếu có) là mốc
-   tiếng thật của câu bắt đầu. Nhãn transcript/thẻ hiện mốc PHÁT thật.
-   Bài 02 Lượt 2 slide chữ đi trước tiếng khoảng 2 giây (câu 1 slide ở
-   52.8 nhưng tiếng "Jenny runs..." chỉ bắt đầu 54.9, kết thúc 57.7,
-   câu sau bắt đầu 58.34): tua sớm theo slide làm đoạn quá dài và lộ
-   luôn slide câu sau, nên khi tiếng thật muộn hơn slide trên 0,75 giây
-   thì phát sát tiếng thật và che dải chữ dưới video (dict-slide-cover)
-   để không hiện câu sau. Mọi đoạn dictation/shadowing đều dừng sớm
-   0,35 giây trước tiếng câu kế, không chờ tới sát mốc câu sau. */
+/* Mốc đoạn của một câu nằm trong file transcript: start/end là mốc
+   phát/dừng, phần tử thứ 4 (audioStart, nếu có) là mốc tiếng thật khi
+   mốc slide/phụ đề lệch tiếng. Nhãn transcript/thẻ hiện mốc PHÁT thật.
+   Bài 02 (ZnIshbEnYXg) đã chia lại toàn bộ theo tiếng thật nhận dạng
+   từ audio (Whisper word timestamps + onset/offset): slide/phụ đề gốc
+   TRỄ hơn tiếng khoảng 3,7 giây — Lượt 2 câu 1 "Jenny runs some water
+   over her toothbrush." tiếng thật ở 51.0–53.95, còn mốc cũ 54.9 đã là
+   câu sau "She squeezes...". Vì hình vẫn là slide câu sau trong lúc
+   nghe, khung hình được che toàn bộ khi luyện theo câu
+   (dict-slide-cover), che dải chữ ở đáy là chưa đủ. */
 function dictAudioStart(q){
   if(!q)return null;
   if(typeof q.audioStart==="number")return q.audioStart;
@@ -4008,27 +4008,52 @@ function dictSentenceSegment(idx){
   var end=(typeof q.end==="number"&&q.end>start)?q.end
     :((nextAudio!=null&&nextAudio>start)?nextAudio:start+8);
   if(nextAudio!=null&&nextAudio>start){
-    var earlyEnd=nextAudio-0.35;
-    if(earlyEnd>start+0.6)end=Math.min(end,earlyEnd);
+    /* end đã nằm trước mốc câu kế (mốc tiếng thật đã chia sát, vd câu
+       chia đôi "…into the." / "Sink." nối liền nhau): tin end đó, chỉ
+       lùi 0,04 giây để không lố tiếng câu sau — cắt sớm 0,35 giây sẽ
+       mất từ cuối. end còn lấn qua câu kế (mốc phụ đề cũ) mới cắt
+       sớm 0,35 giây trước tiếng câu kế. */
+    var trustedEnd=(typeof q.end==="number"&&q.end<=nextAudio+0.05);
+    var cap=nextAudio-(trustedEnd?0.04:0.35);
+    if(cap>start+0.6)end=Math.min(end,cap);
     else end=Math.min(end,nextAudio-0.08);
   }
   return{start:start,rawStart:q.start,end:end,idx:idx,
     audioStart:dictAudioStart(q),slideAhead:dictSlideAhead(q)};
 }
-/* Slide chữ đi trước tiếng: che dải chữ dưới cùng của video khi đang
-   dictation/shadowing câu đó, để câu sau không hiện trong lúc nghe
-   câu hiện tại. Lượt 1 nghe hiểu và các bài khớp slide/tiếng không che. */
+/* Che TOÀN BỘ khung hình video khi dictation/shadowing theo câu:
+   slide trong video gốc đổi sang câu sau trước khi tiếng đọc xong
+   (Bài 02 câu 1: tiếng còn là câu Jenny mà hình đã là tube/toothpaste
+   của câu sau), và slide cũng in sẵn chữ đáp án — che dải chữ ở đáy
+   không đủ. Chỉ nghe tiếng đúng câu đang làm, điều khiển phát/dừng/
+   tốc độ bằng thanh ngay bên dưới khung. Lượt 1 nghe hiểu xem video
+   bình thường; chế độ Cấu trúc cũng không che. */
 function dictCoverNeeded(){
-  var seg=dictSentenceSegment();
-  return !!(seg&&seg.slideAhead&&dictGateMode()&&dictState.mode!=="structure"&&
-    !(dictParts()&&dictRound()===1));
+  if(!dictIsVideoSource()||dictState.fillCustom)return false;
+  if(dictState.mode!=="dictation"&&dictState.mode!=="shadowing")return false;
+  if(dictParts()&&dictRound()===1)return false;
+  return !!dictSentenceSegment();
 }
 function dictCoverHtml(){
-  return "<div class='dict-slide-cover' aria-hidden='true'><span>🎧 Chỉ nghe câu đang làm</span></div>";
+  var seg=dictSentenceSegment(),pool=dictPoolList();
+  var modeLab=dictState.mode==="shadowing"?"Shadowing":"Dictation";
+  var meta=pool.length?dictSentCountLabel()+" · "+modeLab:modeLab;
+  if(seg)meta+=" · "+dictSegmentLabel(seg);
+  return "<div class='dict-slide-cover' aria-hidden='true'><div class='dict-cover-card'>"+
+  "<span class='dict-cover-ic'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'><path d='M4 15v-3a8 8 0 0 1 16 0v3'/><rect x='3' y='14' width='4.5' height='7' rx='2'/><rect x='16.5' y='14' width='4.5' height='7' rx='2'/><path d='M19 21a3 3 0 0 1-3 0h-2'/></svg></span>"+
+  "<b>Chỉ nghe câu đang làm</b>"+
+  "<span class='dict-cover-meta'>"+esc(meta)+"</span>"+
+  "<small>Khung hình đã che kín để slide câu sau không lộ đáp án. Bấm ▶ phát / tạm dừng, ↩ nghe lại và chỉnh tốc độ ở thanh điều khiển ngay bên dưới.</small>"+
+  "<span class='dict-cover-bars' aria-hidden='true'><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>"+
+  "</div></div>";
 }
 function refreshDictCover(){
   var wrap=$("dictFrameWrap");
-  if(wrap)wrap.classList.toggle("dict-cover-on",dictCoverNeeded());
+  if(!wrap)return;
+  var cover=wrap.querySelector(".dict-slide-cover");
+  if(cover)cover.outerHTML=dictCoverHtml();
+  else wrap.insertAdjacentHTML("beforeend",dictCoverHtml());
+  wrap.classList.toggle("dict-cover-on",dictCoverNeeded());
 }
 function dictSegmentLabel(seg){
   seg=seg||dictSentenceSegment();
@@ -4234,8 +4259,8 @@ function ensureBuiltinTranscript(){
       if(dictState.source==="podcast")syncPodcastSentences();
       refreshDictationContent();
       /* Transcript vừa nạp xong: đưa video về đúng đầu đoạn câu đang làm
-         (vd Lượt 2 bài 02 câu 1 phát 0:54.9–0:57.7, đúng một câu Jenny,
-         dừng trước tiếng câu sau ở 0:58.34). */
+         (vd Lượt 2 bài 02 câu 1 phát 0:51.0–0:53.95, đúng một câu Jenny
+         theo tiếng thật, dừng trước tiếng câu sau ở 0:54.82). */
       var seg=dictSentenceSegment();
       if(seg&&dictGateMode()&&dictState.mode!=="structure"){
         if(dictPendingPlay){dictPendingPlay=false;dictPlaySentence(false);}
