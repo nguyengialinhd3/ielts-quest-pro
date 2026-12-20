@@ -1059,3 +1059,11 @@ select.sem-sel{width:auto;padding:7px 11px;font-weight:800;border-radius:11px}
   .face{padding:21px}.flip-in{min-height:800px}
   .hero-cta .btn{flex:1}
 }
+
+/* Khóa câu tuần tự dictation/shadowing: chưa đạt câu hiện tại thì câu sau khóa */
+.dict-lock-note{margin:14px 0 0;border:2.5px solid var(--mustard-d,#D99A00);border-radius:14px;background:#FFF3D6;padding:11px 14px;font-weight:800;font-size:14px;line-height:1.55;color:#6B4A00;text-align:center}
+.dict-ctl .ctl-btn:disabled,.dict-ctl .ctl-btn.locked{opacity:.45;cursor:not-allowed;transform:none;box-shadow:none;background:#F3E9D7}
+.dict-trow.locked{opacity:.62;cursor:not-allowed;background:#FBF6EC}
+.dict-trow.locked:hover{background:#FBF6EC}
+.dict-trow.locked .tnum{background:#EAD9C2;font-size:13px}
+.dict-trow .tlock{font-size:11px;font-weight:900;color:#9A6B00;padding-top:7px;white-space:nowrap}
