@@ -199,7 +199,7 @@ var MATCH_POOL=[
 var KEY="ieltsQuestProV1";
 function todayKey(d){d=d||new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
 function defaultProgress(){return{semesterOverride:null,startYear:2026,gate:{},gameDay:{},xpDay:{},xpOnce:{},flashReviews:{},transLog:{},ieltsScores:{},speakLog:[]};}
-function defaultState(){return{xp:0,activity:{},studyDays:{},levels:{},custom:[],deleted:[],errors:[],writings:[],counters:{},transDone:{},pomo:{},clozeDone:{},savedColloc:[],listenRoom:{checklist:{},playlist:{},notes:{},xpChecklist:{},xpPlaylist:{},currentLesson:"",currentPage:1,bookDone:{},autoNext:true},dictation:{history:[],xpKeys:{},combo:0,bestCombo:0},ielts:{xpKeys:{},done:{},camBooks:[]},shadow:{total:0,counts:{},xpKeys:{},bestCombo:0},podcast:{current:0,done:{},xp:{},autoNext:true,steps:{},stepsXp:{},sentences:{}},podLevel:{current:"EV",viewing:"A2",started:{},passed:{},tests:{},review:{},playlists:{}},daily:{},picEmoji:{},picImg:{},progress:defaultProgress()};}
+function defaultState(){return{xp:0,activity:{},studyDays:{},levels:{},custom:[],deleted:[],errors:[],writings:[],counters:{},transDone:{},pomo:{},clozeDone:{},savedColloc:[],listenRoom:{checklist:{},playlist:{},notes:{},xpChecklist:{},xpPlaylist:{},currentLesson:"",currentPage:1,bookDone:{},autoNext:true},dictation:{history:[],xpKeys:{},combo:0,bestCombo:0},ielts:{xpKeys:{},done:{},camBooks:[]},shadow:{total:0,counts:{},xpKeys:{},bestCombo:0},podcast:{current:0,done:{},xp:{},autoNext:true,steps:{},stepsXp:{},sentences:{}},podLevel:{current:"EV",viewing:"A2",started:{},passed:{},tests:{},review:{},playlists:{}},daily:{},picEmoji:{},picImg:{},picUrl:{},grammar:{done:{},log:[]},progress:defaultProgress()};}
 function ensureProgress(){
   if(!S.progress||typeof S.progress!=="object")S.progress=defaultProgress();
   var p=S.progress,d=defaultProgress();
@@ -213,7 +213,7 @@ function ensureProgress(){
   return p;
 }
 var S=defaultState();
-try{var raw=localStorage.getItem(KEY);if(raw){var p=JSON.parse(raw);for(var k in S){if(p[k]!==undefined)S[k]=p[k];}}}catch(e){}
+try{var raw=localStorage.getItem(KEY);if(raw){var p=JSON.parse(raw);for(var k in p){if(k!=="__proto__"&&k!=="constructor"&&k!=="prototype")S[k]=p[k];}}}catch(e){}
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}}
 function counters(){var t=todayKey();if(!S.counters[t])S.counters[t]={flash:0,trans:0,listen:0,game:0,write:0,ielts:0};return S.counters[t];}
 function bump(kind,n){counters()[kind]=(counters()[kind]||0)+(n||1);save();}
@@ -516,13 +516,40 @@ var PHOTOS={"academic-performance": ["Sinh viên làm bài thi trong lớp học
 function photoSrc(key){
   return (window.VOCAB_PHOTOS&&window.VOCAB_PHOTOS[key])||"";
 }
-/* Transcript nằm ở assets/transcripts/*.json, nạp bằng đường dẫn tương đối
-   (chạy trên GitHub Pages và link Muse như nhau). */
+/* Transcript nằm ở assets/transcripts/*.json. Đường dẫn tương đối thuần túy
+   gãy khi trang mở ở /ielts-quest-pro (thiếu dấu / cuối) hoặc CDN giữ bản 404
+   cũ, nên thử lần lượt: theo vị trí file app.js này (chắc chắn nhất), theo
+   thư mục trang, rồi bản bỏ cache. */
+var APP_SCRIPT_URL=(function(){
+  try{
+    if(document.currentScript&&document.currentScript.src)return document.currentScript.src;
+    var el=document.querySelector('script[src*="assets/app.js"]');
+    return el?el.src:"";
+  }catch(e){return "";}
+})();
+function transcriptUrlCandidates(file){
+  var urls=[],seen={};
+  function add(u){if(u&&!seen[u]){seen[u]=1;urls.push(u);}}
+  try{
+    if(APP_SCRIPT_URL)add(new URL(file.replace(/^assets\//,""),APP_SCRIPT_URL).href);
+  }catch(e){}
+  try{
+    bookAssetBases().forEach(function(b){add(b+file);});
+  }catch(e){}
+  add(file);
+  var bust=urls.map(function(u){return u+(u.indexOf("?")>=0?"&":"?")+"v="+Date.now();});
+  return urls.concat(bust);
+}
 function loadTranscriptData(file){
-  return fetch(file).then(function(r){
-    if(!r.ok)throw new Error("http "+r.status);
-    return r.json();
-  });
+  var urls=transcriptUrlCandidates(file);
+  function attempt(i){
+    if(i>=urls.length)return Promise.reject(new Error("transcript not loaded: "+file));
+    return fetch(urls[i],{cache:i>=urls.length/2?"reload":"default"}).then(function(r){
+      if(!r.ok)throw new Error("http "+r.status);
+      return r.json();
+    }).catch(function(){return attempt(i+1);});
+  }
+  return attempt(0);
 }
 var WORD_PHOTOS={
 "acquire knowledge":"acquire-knowledge","academic performance":"academic-performance","meet a deadline":"meet-deadline",
@@ -2527,29 +2554,92 @@ function renderHome(){
   "</div></div>"+
 
   "<div class='card' style='margin-top:18px;background:repeating-linear-gradient(-45deg,var(--paper) 0 22px,#FFF6E6 22px 44px)'><span class='kicker' style='--acc:#1FA8A0;--acc-d:#14857F;--acc-soft:#D8F3F1'>Sao lưu tiến độ</span><h3 style='font-size:24px;margin:8px 0 8px'>Dữ liệu của bạn, bạn giữ</h3>"+
-  "<p class='muted small' style='max-width:640px;margin:0'>Xuất file JSON để sao lưu hoặc chuyển thiết bị, rồi nhập lại ở đó.</p>"+
+  "<p class='muted small' style='max-width:640px;margin:0'>Xuất file JSON để sao lưu hoặc chuyển sang link/thiết bị khác, rồi nhập lại ở đó. Nếu trình duyệt chặn tải file, bấm Xuất sẽ hiện ô văn bản để Copy rồi dán sang nút Nhập dữ liệu ở nơi kia.</p>"+
   "<div class='row' style='margin-top:14px'><button class='btn primary' id='btnExport'>⬇ Xuất dữ liệu (JSON)</button><button class='btn ice' id='btnImport'>⬆ Nhập dữ liệu</button><button class='btn' id='btnReset' style='color:var(--red)'>Đặt lại tiến độ</button></div></div>";
 
   bindDailyPlan();
   bindProgressHome();
   $("btnExport").onclick=exportData;
-  $("btnImport").onclick=function(){$("importFile").click();};
+  $("btnImport").onclick=showImportBox;
   $("btnReset").onclick=function(){confirmBox("Đặt lại toàn bộ tiến độ?","XP, streak, kho từ tự thêm, sổ lỗi và bài viết sẽ bị xoá khỏi trình duyệt này. Hãy xuất file sao lưu trước nếu bạn muốn giữ lại.","Xoá hết, bắt đầu lại",function(){S=defaultState();gateState=null;save();toast("Đã đặt lại. Chào mừng bạn quay lại vạch xuất phát!");renderHome();refreshHeaderStats();});};
 }
 
+/* Xuất/nhập tiến độ: giữ nguyên schema S. Khung nhúng (Muse/link chia sẻ) có thể
+   chặn tải file mà không báo lỗi, nên Xuất luôn kèm ô văn bản + nút Copy để dán
+   sang nút Nhập dữ liệu ở link kia; Nhập nhận cả file JSON lẫn văn bản đã dán. */
+function backupJsonText(){return JSON.stringify(S,null,2);}
+function tryDownloadBackup(text){
+  try{
+    var blob=new Blob([text],{type:"application/json;charset=utf-8"});
+    var url=URL.createObjectURL(blob);
+    var a=document.createElement("a");
+    a.href=url;a.download="ielts-quest-pro-backup-"+todayKey()+".json";
+    a.style.display="none";document.body.appendChild(a);a.click();
+    setTimeout(function(){a.remove();try{URL.revokeObjectURL(url);}catch(e){}},4000);
+    return true;
+  }catch(e){return false;}
+}
 function exportData(){
-  var blob=new Blob([JSON.stringify(S,null,2)],{type:"application/json"});
-  var a=document.createElement("a");a.href=URL.createObjectURL(blob);
-  a.download="ielts-quest-pro-backup-"+todayKey()+".json";document.body.appendChild(a);a.click();a.remove();
-  toast("Đã tải file sao lưu. Giữ file này cẩn thận nhé!");
+  var text=backupJsonText();
+  tryDownloadBackup(text);
+  var customN=Array.isArray(S.custom)?S.custom.length:0;
+  $("modalBox").innerHTML="<h3 style='font-size:22px;margin-bottom:8px'>⬇ Xuất dữ liệu (JSON)</h3>"+
+  "<p class='muted small' style='margin:0 0 10px'>File sao lưu đang được tải xuống (<b>"+S.xp+" XP</b> · "+customN+" từ tự thêm). "+
+  "Nếu không thấy file nào tải về (khung Muse hay chặn tải file), bấm <b>Copy toàn bộ JSON</b> rồi mở link kia, bấm <b>⬆ Nhập dữ liệu</b> và dán vào ô văn bản.</p>"+
+  "<textarea id='exportJson' rows='8' readonly spellcheck='false' style='font-family:\"Space Mono\",monospace;font-size:12px;line-height:1.45;white-space:pre-wrap;word-break:break-all'></textarea>"+
+  "<div class='row' style='margin-top:14px'><button class='btn primary' id='exportCopy'>📋 Copy toàn bộ JSON</button>"+
+  "<button class='btn' id='exportAgain'>⬇ Tải lại file JSON</button><button class='btn' id='exportClose'>Đóng</button></div>";
+  var ta=$("exportJson");ta.value=text;
+  $("modal").classList.add("show");
+  ta.focus();ta.select();try{ta.setSelectionRange(0,text.length);}catch(e){}
+  $("exportClose").onclick=function(){$("modal").classList.remove("show");};
+  $("exportAgain").onclick=function(){tryDownloadBackup(text);toast("Đang tải file sao lưu JSON…");};
+  $("exportCopy").onclick=function(){
+    copyText(text).then(function(ok){
+      if(ok)toast("Đã copy toàn bộ JSON ("+S.xp+" XP) — dán vào Nhập dữ liệu ở link kia nhé!");
+      else{ta.focus();ta.select();try{ta.setSelectionRange(0,text.length);}catch(e){}
+        toast("Chưa copy tự động được — đoạn JSON đã được bôi đen, bấm Ctrl+C để copy.");}
+    });
+  };
+}
+function applyImportedData(text){
+  var p=JSON.parse(text);
+  if(typeof p!=="object"||p===null||Array.isArray(p)||typeof p.xp!=="number")throw new Error("bad");
+  var ns=defaultState();for(var k in p){if(k!=="__proto__"&&k!=="constructor"&&k!=="prototype")ns[k]=p[k];}
+  S=ns;gateState=null;ensurePicState();ensureProgress();save();
+  vocabImgsLoaded=false;loadVocabImages(true);
+  return S.xp;
+}
+function showImportBox(){
+  $("modalBox").innerHTML="<h3 style='font-size:22px;margin-bottom:8px'>⬆ Nhập dữ liệu</h3>"+
+  "<p class='muted small' style='margin:0 0 10px'>Chọn file JSON đã xuất, hoặc dán đoạn JSON đã Copy từ nút <b>⬇ Xuất dữ liệu</b> ở link cũ vào ô dưới rồi bấm Nhập. Tiến độ hiện tại trên link này sẽ được thay bằng dữ liệu nhập vào.</p>"+
+  "<textarea id='importJson' rows='8' spellcheck='false' placeholder='Dán đoạn JSON vào đây…' style='font-family:\"Space Mono\",monospace;font-size:12px;line-height:1.45;white-space:pre-wrap;word-break:break-all'></textarea>"+
+  "<div class='row' style='margin-top:14px'><button class='btn primary' id='importPasteBtn'>⬆ Nhập từ đoạn đã dán</button>"+
+  "<button class='btn ice' id='importFileBtn'>📁 Chọn file JSON</button><button class='btn' id='importClose'>Đóng</button></div>";
+  $("modal").classList.add("show");
+  $("importJson").focus();
+  $("importClose").onclick=function(){$("modal").classList.remove("show");};
+  $("importFileBtn").onclick=function(){$("importFile").click();};
+  $("importPasteBtn").onclick=function(){
+    var text=$("importJson").value.trim();
+    if(!text){toast("Ô dán đang trống — dán đoạn JSON đã Copy vào trước nhé.");$("importJson").focus();return;}
+    try{
+      var xp=applyImportedData(text);
+      $("modal").classList.remove("show");
+      toast("Nhập dữ liệu thành công! Đã khôi phục "+xp+" XP và toàn bộ tiến độ.");
+      go("home");refreshHeaderStats();
+    }catch(e){toast("Đoạn dán không hợp lệ. Hãy Copy lại toàn bộ JSON từ nút Xuất dữ liệu ở link cũ.");}
+  };
 }
 $("importFile").addEventListener("change",function(){
   var f=this.files[0];this.value="";if(!f)return;
   var r=new FileReader();
   r.onload=function(){
-    try{var p=JSON.parse(r.result);if(typeof p!=="object"||p===null||typeof p.xp!=="number")throw new Error("bad");
-      var ns=defaultState();for(var k in ns){if(p[k]!==undefined)ns[k]=p[k];}S=ns;gateState=null;ensurePicState();ensureProgress();save();vocabImgsLoaded=false;loadVocabImages(true);
-      toast("Nhập dữ liệu thành công! Tiến độ đã được khôi phục.");go("home");refreshHeaderStats();
+    try{
+      var xp=applyImportedData(r.result);
+      $("modal").classList.remove("show");
+      toast("Nhập dữ liệu thành công! Đã khôi phục "+xp+" XP và toàn bộ tiến độ.");
+      go("home");refreshHeaderStats();
     }catch(e){toast("File không hợp lệ. Hãy chọn đúng file JSON đã xuất từ trang này.");}
   };
   r.readAsText(f);
@@ -4552,7 +4642,7 @@ function dictEmptyPanelHtml(){
     "<div class='row' style='justify-content:center'><button class='btn terra' id='dictPasteMain'>📋 Dán văn bản của tôi</button></div></div>";
   return "<div class='dict-empty'><h4>Video này chưa có transcript nạp sẵn</h4>"+
   "<p>"+esc(dictTitle())+"<br>Bạn vẫn xem và nghe video ở trên, hoặc chuyển sang video tiếp theo để luyện dictation ngay.</p>"+
-  (dictIsVideoSource()?"<div class='row' style='justify-content:center'><button class='btn terra' id='dictEmptyNextVideo'>⏭ Video tiếp theo →</button></div>":"")+"</div>";
+  (dictIsVideoSource()?"<div class='row' style='justify-content:center'><button class='btn terra' id='dictRetryTranscript'>🔄 Thử nạp lại transcript</button><button class='btn' id='dictEmptyNextVideo'>⏭ Video tiếp theo →</button></div>":"")+"</div>";
 }
 function dictType(){return ["fill","arrange","sentence"].indexOf(dictState.type)>=0?dictState.type:"fill";}
 function fillPreviewHtml(q){
@@ -4765,6 +4855,11 @@ function bindDictModePanel(){
   if($("dictPasteMain"))$("dictPasteMain").onclick=focusDictPaste;
   if($("dictEmptyNextVideo"))$("dictEmptyNextVideo").onclick=function(){
     dictAdvanceAfterComplete(dictState.source,"manual",true);
+  };
+  if($("dictRetryTranscript"))$("dictRetryTranscript").onclick=function(){
+    delete dictState.builtinMissing[dictKey()];
+    ensureBuiltinTranscript();
+    refreshDictationContent();
   };
   if(!q)return;
   if($("dictRound1Play"))$("dictRound1Play").onclick=function(){
