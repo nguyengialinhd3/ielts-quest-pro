@@ -3975,39 +3975,60 @@ function dictLockNoteHtml(){
   var segTxt=seg?" Video chỉ phát đúng đoạn câu này ("+dictSegmentLabel(seg)+") và tự dừng cuối câu.":"";
   return "<div class='dict-lock-note' role='status'>"+esc(dictLockMessage())+esc(segTxt)+"</div>";
 }
-/* Mốc đoạn của một câu nằm trong file transcript: start là mốc tua tới
-   (nhãn transcript/thẻ hiện mốc này), end là mốc dừng, phần tử thứ 4
-   (audioStart, nếu có) là mốc tiếng thật của câu bắt đầu.
-   Bài 02 đã đo trực tiếp trên video ZnIshbEnYXg: slide chữ trên video
-   đi TRƯỚC tiếng khoảng 3,9 giây ở Lượt 2 (slide "Jenny runs some
-   water..." hiện 50.9–54.57, tiếng câu đó 54.98–57.65, slide đã đổi
-   sang câu sau ở 54.57) nên mốc tua Lượt 2 đặt sớm 2 giây (câu 1:
-   52.8, nhãn 00:52) để bấm vào là thấy đúng slide của câu đang điền,
-   phát trọn tiếng câu đó và dừng ở end trước tiếng câu sau. Lượt 3
-   phụ đề lại sớm khoảng 3,6 giây so với tiếng/slide thật (phụ đề câu
-   1 ở 100.06 nhưng video im lặng 99.5–103.5, tiếng bắt đầu 104.0,
-   slide 103.57) nên mốc Lượt 3 đã chia lại theo tiếng/slide thật.
-   Điểm dừng không vượt mốc tiếng thật của câu sau (audioStart của câu
-   kế), không cắt theo mốc tua sớm của câu kế. */
-function dictPlayStart(rawStart){
-  return (typeof rawStart==="number")?Math.max(0,rawStart):null;
-}
+/* Mốc đoạn của một câu nằm trong file transcript: start là mốc slide/
+   phụ đề, end là mốc dừng, phần tử thứ 4 (audioStart, nếu có) là mốc
+   tiếng thật của câu bắt đầu. Nhãn transcript/thẻ hiện mốc PHÁT thật.
+   Bài 02 Lượt 2 slide chữ đi trước tiếng khoảng 2 giây (câu 1 slide ở
+   52.8 nhưng tiếng "Jenny runs..." chỉ bắt đầu 54.9, kết thúc 57.7,
+   câu sau bắt đầu 58.34): tua sớm theo slide làm đoạn quá dài và lộ
+   luôn slide câu sau, nên khi tiếng thật muộn hơn slide trên 0,75 giây
+   thì phát sát tiếng thật và che dải chữ dưới video (dict-slide-cover)
+   để không hiện câu sau. Mọi đoạn dictation/shadowing đều dừng sớm
+   0,35 giây trước tiếng câu kế, không chờ tới sát mốc câu sau. */
 function dictAudioStart(q){
   if(!q)return null;
   if(typeof q.audioStart==="number")return q.audioStart;
   return (typeof q.start==="number")?q.start:null;
+}
+function dictSlideAhead(q){
+  return !!(q&&typeof q.audioStart==="number"&&typeof q.start==="number"&&
+    q.audioStart-q.start>0.75);
+}
+function dictPlayStart(q){
+  if(!q||typeof q.start!=="number")return null;
+  return Math.max(0,dictSlideAhead(q)?q.audioStart:q.start);
 }
 function dictSentenceSegment(idx){
   var pool=dictPoolList();
   idx=(typeof idx==="number")?idx:dictCurIdx();
   var q=pool[idx];
   if(!q||typeof q.start!=="number")return null;
+  var start=dictPlayStart(q);
   var next=pool[idx+1],nextAudio=dictAudioStart(next);
-  var end=(typeof q.end==="number"&&q.end>q.start)?q.end
-    :((nextAudio!=null&&nextAudio>q.start)?nextAudio:q.start+8);
-  if(nextAudio!=null&&nextAudio>q.start&&end>nextAudio)end=nextAudio;
-  return{start:dictPlayStart(q.start),rawStart:q.start,end:end,idx:idx,
-    audioStart:dictAudioStart(q)};
+  var end=(typeof q.end==="number"&&q.end>start)?q.end
+    :((nextAudio!=null&&nextAudio>start)?nextAudio:start+8);
+  if(nextAudio!=null&&nextAudio>start){
+    var earlyEnd=nextAudio-0.35;
+    if(earlyEnd>start+0.6)end=Math.min(end,earlyEnd);
+    else end=Math.min(end,nextAudio-0.08);
+  }
+  return{start:start,rawStart:q.start,end:end,idx:idx,
+    audioStart:dictAudioStart(q),slideAhead:dictSlideAhead(q)};
+}
+/* Slide chữ đi trước tiếng: che dải chữ dưới cùng của video khi đang
+   dictation/shadowing câu đó, để câu sau không hiện trong lúc nghe
+   câu hiện tại. Lượt 1 nghe hiểu và các bài khớp slide/tiếng không che. */
+function dictCoverNeeded(){
+  var seg=dictSentenceSegment();
+  return !!(seg&&seg.slideAhead&&dictGateMode()&&dictState.mode!=="structure"&&
+    !(dictParts()&&dictRound()===1));
+}
+function dictCoverHtml(){
+  return "<div class='dict-slide-cover' aria-hidden='true'><span>🎧 Chỉ nghe câu đang làm</span></div>";
+}
+function refreshDictCover(){
+  var wrap=$("dictFrameWrap");
+  if(wrap)wrap.classList.toggle("dict-cover-on",dictCoverNeeded());
 }
 function dictSegmentLabel(seg){
   seg=seg||dictSentenceSegment();
@@ -4044,9 +4065,9 @@ function dictInitRound(){
 function dictRoundTimeLabel(r){
   var pool=fillPool(),range=dictRoundRange(r);
   if(!range||!pool.length)return "";
-  var start=r===1?0:(typeof pool[range[0]].start==="number"?dictPlayStart(pool[range[0]].start):0);
-  var last=pool[range[1]-1];
-  var end=typeof last.end==="number"?last.end:(typeof last.start==="number"?last.start+5:0);
+  var start=r===1?0:(dictPlayStart(pool[range[0]])||0);
+  var lastSeg=dictSentenceSegment(range[1]-1);
+  var end=lastSeg?lastSeg.end:0;
   return fmtTime(Math.floor(start))+"–"+fmtTime(Math.floor(end));
 }
 function dictSentCountLabel(){
@@ -4130,11 +4151,11 @@ function dictSeekCurrentSentence(play){
 function dictSeekRoundStart(r,play){
   var pool=fillPool(),range=dictRoundRange(r);
   if(!range||!pool.length)return;
-  var start=r===1?0:(typeof pool[range[0]].start==="number"?dictPlayStart(pool[range[0]].start):0);
+  var start=r===1?0:(dictPlayStart(pool[range[0]])||0);
   if(play){
     var last=pool[range[1]-1],afterAudio=dictAudioStart(pool[range[1]]);
     var end=typeof last.end==="number"?last.end+0.4:null;
-    if(end!=null&&afterAudio!=null&&end>afterAudio)end=afterAudio;
+    if(end!=null&&afterAudio!=null&&end>afterAudio-0.35)end=afterAudio-0.35;
     dictPlaySegment(start,end,r===1?function(){dictMarkListened1(true);}:null);
   }else if(dictPlayerReady()){
     dictStopSegTimer();
@@ -4213,8 +4234,8 @@ function ensureBuiltinTranscript(){
       if(dictState.source==="podcast")syncPodcastSentences();
       refreshDictationContent();
       /* Transcript vừa nạp xong: đưa video về đúng đầu đoạn câu đang làm
-         (vd Lượt 2 bài 02 câu 1 tua tới 0:52.8 để thấy slide của câu,
-         tiếng câu bắt đầu 0:54.8), chưa phát lố sang câu sau. */
+         (vd Lượt 2 bài 02 câu 1 phát 0:54.9–0:57.7, đúng một câu Jenny,
+         dừng trước tiếng câu sau ở 0:58.34). */
       var seg=dictSentenceSegment();
       if(seg&&dictGateMode()&&dictState.mode!=="structure"){
         if(dictPendingPlay){dictPendingPlay=false;dictPlaySentence(false);}
@@ -4326,21 +4347,15 @@ function dictArmSegTimer(start,end,onEnd){
     if(!dictPlayerReady()){dictStopSegTimer();return;}
     try{
       var t=dictPlayer.getCurrentTime()||0;
-      /* Dừng ngay trước khi câu sau bắt đầu, không để video lố sang câu kế
+      /* end đã được cắt sớm trước tiếng câu sau (dictSentenceSegment);
+         dừng ngay khi tiếng câu hiện tại kết thúc, không lố sang câu kế
          trong lúc thẻ dưới vẫn là câu đang làm. */
-      if(dictPlayer.getPlayerState()===1&&t>=end-0.12){
+      if(dictPlayer.getPlayerState()===1&&t>=end-0.06){
         if(dictState.autoReplay&&!onEnd){dictPlayer.seekTo(Math.max(0,start),true);}
         else{
           dictPlayer.pauseVideo();
-          /* Khung hình dừng vẫn thuộc câu đang làm, không nhảy sang câu sau.
-             Đoạn có mốc tua sớm hơn tiếng thật (bài 02 Lượt 2: slide chữ
-             đi trước tiếng) thì quay khung hình về đầu đoạn — đúng slide
-             của câu đang điền — thay vì dừng ở khung slide câu sau. */
-          var curSeg=dictSentenceSegment();
-          var leadIn=curSeg&&Math.abs(curSeg.start-start)<0.01&&
-            curSeg.audioStart!=null&&curSeg.audioStart>start+0.5;
           try{
-            dictPlayer.seekTo(leadIn?start+0.05:Math.max(start,end-0.2),true);
+            dictPlayer.seekTo(Math.max(start,end-0.15),true);
             dictPlayer.pauseVideo();
           }catch(e2){}
           dictStopSegTimer();if(onEnd)onEnd();
@@ -4400,9 +4415,10 @@ function dictPlaySentence(replay){
   }else if(dictIsVideoSource()&&seg&&dictFallback&&dictVideoId()){
     /* Khung nhúng dự phòng (không có API): nạp lại đúng đoạn câu, dừng ở cuối câu. */
     var wrap=$("dictFrameWrap");
-    if(wrap)wrap.innerHTML="<iframe src='https://www.youtube.com/embed/"+dictVideoId()+
-      "?rel=0&playsinline=1&autoplay=1&start="+Math.floor(seg.start)+"&end="+Math.max(Math.floor(seg.start)+1,Math.floor(seg.end))+
-      "' title='Video đang học trên YouTube' allow='accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share' allowfullscreen referrerpolicy='strict-origin-when-cross-origin'></iframe>";
+    if(wrap){wrap.innerHTML="<iframe src='https://www.youtube.com/embed/"+dictVideoId()+
+      "?rel=0&playsinline=1&autoplay=1&start="+Math.round(seg.start)+"&end="+Math.max(Math.round(seg.start)+1,Math.round(seg.end))+
+      "' title='Video đang học trên YouTube' allow='accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share' allowfullscreen referrerpolicy='strict-origin-when-cross-origin'></iframe>"+dictCoverHtml();
+      refreshDictCover();}
   }else if(dictIsVideoSource()&&dictPlayerReady()&&(dictState.source==="podcast"||dictStored())){
     /* chưa có mốc từng câu: lặp A–B nếu đã đặt, không thì tua lại 5 giây / phát tiếp */
     dictStopSegTimer();
@@ -4509,13 +4525,14 @@ function dictShowFallback(force){
        đang học tại mốc câu hiện tại, không bắt mở YouTube riêng. */
     var vid=dictVideoId(),t=dictSentenceStart(),src,seg=dictSentenceSegment();
     if(vid){
-      src="https://www.youtube.com/embed/"+vid+"?rel=0&playsinline=1"+(t?"&start="+t:"")+(seg?"&end="+Math.max(Math.floor(seg.start)+1,Math.floor(seg.end)):"");
+      src="https://www.youtube.com/embed/"+vid+"?rel=0&playsinline=1"+(seg?"&start="+Math.round(seg.start)+"&end="+Math.max(Math.round(seg.start)+1,Math.round(seg.end)):(t?"&start="+t:""));
     }else{
       var v=dictVideoList();
       src="https://www.youtube.com/embed/videoseries?list="+v.id+"&index="+v.index;
     }
     wrap.innerHTML="<iframe src='"+src+
-    "' title='Video đang học trên YouTube' allow='accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share' allowfullscreen referrerpolicy='strict-origin-when-cross-origin'></iframe>";
+    "' title='Video đang học trên YouTube' allow='accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share' allowfullscreen referrerpolicy='strict-origin-when-cross-origin'></iframe>"+dictCoverHtml();
+    refreshDictCover();
   }
 }
 function dictOpenHref(){
@@ -4532,7 +4549,8 @@ function dictVideoId(){
 }
 function dictSentenceStart(){
   var q=fillCurrent();
-  return q&&typeof q.start==="number"?Math.floor(dictPlayStart(q.start)):null;
+  var seg=dictSentenceSegment();
+  return seg?Math.floor(seg.start):null;
 }
 /* Link mở đúng video trên YouTube tại mốc giây của câu/lượt đang học. */
 function dictWatchHref(atSec){
@@ -4841,7 +4859,8 @@ function dictTranscriptListHtml(){
     var s=pool[i];
     var isDone=r!==1&&!!doneMap[i],isCur=i===idx;
     var isLocked=!!gateMode&&frontier!=null&&i>frontier;
-    var time=(typeof s.start==="number")?"<span class='ttime'>"+fmtTime(Math.floor(dictPlayStart(s.start)))+"</span>":"";
+    var rowSeg=dictSentenceSegment(i);
+    var time=rowSeg?"<span class='ttime'>"+fmtTime(Math.floor(rowSeg.start))+"</span>":"";
     html+="<button class='dict-trow"+(isCur?" current":"")+(isDone?" done":"")+(isLocked?" locked":"")+"' data-dict-sent='"+i+"'"+
     (isLocked?" aria-disabled='true' title='"+esc(dictLockMessage())+"'":"")+
     " aria-label='Câu "+(i-range[0]+1)+(r?" của lượt "+r:"")+(isDone?" — đã đạt":isLocked?" — đang khóa, hoàn thành câu trước trước":"")+"'>"+
@@ -5412,6 +5431,7 @@ function dictModePanelHtml(){
   "<button class='btn' id='dictStructureNext'"+(dictNextLocked(1)?" disabled aria-disabled='true' title='"+esc(dictLockMessage())+"'":"")+">"+(dictNextLocked(1)?"🔒 Câu tiếp theo (khóa)":"Câu tiếp theo →")+"</button></div>"+dictLockNoteHtml()+"</div></div>";
 }
 function renderDictModePanel(){
+  refreshDictCover();
   refreshDictFileCard();
   var el=$("dictModePanel");if(!el)return;
   shadowMicRemoveDock();
@@ -5514,7 +5534,7 @@ function dictationHtml(){
   }).join("")+"</div><div id='dictRoundBarRail'>"+dictRoundBarHtml()+"</div></div>";
   var videoHtml=dictIsVideoSource()
     ? (IS_FILE_MODE?dictFileCardHtml()
-      : "<div class='embed-wrap embed-yt' id='dictFrameWrap'><div class='yt-player' id='dictPlayer'></div></div>")
+      : "<div class='embed-wrap embed-yt"+(dictCoverNeeded()?" dict-cover-on":"")+"' id='dictFrameWrap'><div class='yt-player' id='dictPlayer'></div>"+dictCoverHtml()+"</div>")
     : "<div class='dict-tts-banner'>🎧 Nguồn này luyện bằng giọng đọc từng câu<br><span class='small muted'>Bấm Nghe lại để nghe câu đang học.</span></div>";
   var center="<div class='dict-center-card'>"+
   "<p class='dict-video-title' id='dictVideoTitle'>"+esc(dictTitle())+"</p>"+videoHtml+
