@@ -3589,7 +3589,12 @@ function checkFill(){
       total++;
       var status=dictState.fillStatus[i]||"";
       var val=(dictState.fillValues[i]||"").trim();
-      if(status==="hint"){hints++;userParts.push(t.core);return;}
+      /* Ô đã mở bằng gợi ý: chữ đúng đang hiện sẵn trong ô (vd câu 1 từ
+         "Sink." bấm Gợi ý mở từ) nên phải tính là đạt để mở câu tiếp
+         theo — trước đây ô gợi ý bị chấm 0, câu ít ô ra 0% và khóa cứng
+         không sửa được vì ô gợi ý readonly. XP/combo ở dưới chỉ cộng
+         khi không dùng gợi ý, nên mở gợi ý không farm được điểm. */
+      if(status==="hint"){hints++;correct++;userParts.push(t.core);return;}
       if(fillInputCorrect(i,val)){correct++;dictState.fillStatus[i]="ok";userParts.push(val);}
       else{dictState.fillStatus[i]="bad";userParts.push(val||"∅");}
     });
@@ -3620,8 +3625,8 @@ function checkFill(){
   var countKey=dictHash(dictNormKey(q.en))+"|"+dictState.fillLevel;
   if(!dictState.fillCountedFor[countKey]){
     dictState.fillCountedFor[countKey]=1;
-    if(pct>=90){d.combo++;if(d.combo>d.bestCombo)d.bestCombo=d.combo;}
-    else d.combo=0;
+    if(pct>=90&&hints===0){d.combo++;if(d.combo>d.bestCombo)d.bestCombo=d.combo;}
+    else if(pct<90)d.combo=0;
   }
   var poolBefore=dictPoolList(),wasTranscriptComplete=!!(poolBefore.length&&dictDoneCount()>=poolBefore.length);
   var wasRound2Complete=dictParts()?dictRoundComplete(2):false;
@@ -3642,7 +3647,8 @@ function checkFill(){
     if(pct>=90){
       confettiBurst(pct===100);
       var key="f"+dictHash(dictNormKey(q.en))+"|"+dictState.fillLevel;
-      if(!d.xpKeys[key]){
+      if(hints>0)toast("Đạt "+pct+"% — câu tiếp theo đã mở khóa nhé! Câu này dùng gợi ý nên không cộng XP.");
+      else if(!d.xpKeys[key]){
         d.xpKeys[key]=1;save();bump("listen");
         addXP(pct===100?15:10,pct===100?"🎯 Dictation chính xác 100%!":"✏️ Dictation đạt "+pct+"%!",{kind:"repeat",key:"dictation",cap:45});
       }else toast("Đạt "+pct+"%! Câu này ở mức này bạn đã nhận XP trước đó rồi.");
